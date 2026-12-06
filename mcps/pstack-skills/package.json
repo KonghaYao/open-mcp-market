@@ -1,0 +1,10 @@
+{
+  "name": "@mcp-market/pstack-skills",
+  "version": "0.0.0",
+  "private": true,
+  "license": "MIT",
+  "type": "module",
+  "dependencies": {
+    "@mcp-market/sdk": "workspace:*"
+  }
+}

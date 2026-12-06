@@ -1,0 +1,37 @@
+{
+  "name": "mcp-market",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "engines": {
+    "node": ">=22.22.2 <25"
+  },
+  "packageManager": "pnpm@12.9.1",
+  "scripts": {
+    "build:registry": "tsx scripts/build-registry.ts",
+    "build:node": "tsx scripts/build-node.ts",
+    "vendor:pstack": "tsx scripts/vendor-pstack-skills.ts",
+    "build": "pnpm build:registry && pnpm build:node",
+    "dev": "pnpm build:registry && tsx watch apps/node/src/main.ts",
+    "start": "node dist/node.mjs",
+    "typecheck": "tsc --noEmit",
+    "test": "vitest run tests/unit",
+    "test:e2e": "vitest run --config vitest.e2e.config.ts",
+    "verify": "pnpm typecheck && pnpm test && pnpm build && pnpm test:e2e"
+  },
+  "devDependencies": {
+    "@mcp-market/compiler": "workspace:*",
+    "@mcp-market/node": "workspace:*",
+    "@mcp-market/registry": "workspace:*",
+    "@mcp-market/sdk": "workspace:*",
+    "@modelcontextprotocol/client": "2.4.0",
+    "@types/node": "^22.19.0",
+    "esbuild": "^0.28.2",
+    "tar": "^7.5.2",
+    "tsx": "^4.21.0",
+    "typescript": "^5.9.3",
+    "vitest": "^5.1.2",
+    "yaml": "^2.8.1",
+    "zod": "^4.6.7"
+  }
+}

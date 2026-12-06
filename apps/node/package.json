@@ -1,0 +1,12 @@
+{
+  "name": "@mcp-market/node",
+  "version": "0.0.0",
+  "private": true,
+  "type": "module",
+  "exports": {
+    ".": "./src/main.ts"
+  },
+  "dependencies": {
+    "@mcp-market/registry": "workspace:*"
+  }
+}

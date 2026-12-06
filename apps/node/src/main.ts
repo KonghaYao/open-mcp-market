@@ -1,0 +1,276 @@
+import { createServer as createHttpServer } from "node:http";
+import type { IncomingMessage, ServerResponse } from "node:http";
+import { Readable } from "node:stream";
+import type { ReadableStream as NodeReadableStream } from "node:stream/web";
+import { pathToFileURL } from "node:url";
+import { resolve } from "node:path";
+import { createRegistryHandler } from "@mcp-market/registry";
+import { createFsStorage } from "@mcp-market/registry/fs";
+
+const MAX_BODY_BYTES = 1024 * 1024;
+
+export interface StartServerOptions {
+  port?: number;
+  host?: string;
+  data?: string;
+}
+
+export interface RunningServer {
+  port: number;
+  host: string;
+  close(): Promise<void>;
+}
+
+class BodyTooLargeError extends Error {}
+
+async function readRequestBody(request: IncomingMessage): Promise<Buffer> {
+  const chunks: Buffer[] = [];
+  let total = 0;
+  for await (const chunk of request) {
+    const buffer = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk);
+    total += buffer.byteLength;
+    if (total > MAX_BODY_BYTES) {
+      throw new BodyTooLargeError("Request body exceeds 1MB");
+    }
+    chunks.push(buffer);
+  }
+  return Buffer.concat(chunks);
+}
+
+function requestHeaders(request: IncomingMessage): Headers {
+  const headers = new Headers();
+  for (const [name, value] of Object.entries(request.headers)) {
+    if (value === undefined) continue;
+    if (Array.isArray(value)) {
+      for (const item of value) headers.append(name, item);
+    } else {
+      headers.set(name, value);
+    }
+  }
+  return headers;
+}
+
+function sendJson(
+  response: ServerResponse,
+  status: number,
+  body: unknown,
+): void {
+  const text = JSON.stringify(body);
+  response.writeHead(status, {
+    "content-type": "application/json; charset=utf-8",
+    "content-length": String(new TextEncoder().encode(text).byteLength),
+  });
+  response.end(text);
+}
+
+function createRequestHandler(
+  dataDir: string,
+  originHost: string,
+  originPort: number,
+) {
+  const storage = createFsStorage(dataDir);
+  const registry = createRegistryHandler({ storage });
+
+  return async (
+    request: IncomingMessage,
+    response: ServerResponse,
+  ): Promise<void> => {
+    const abort = new AbortController();
+    request.once("aborted", () => abort.abort());
+
+    let body: Buffer | undefined;
+    try {
+      if (request.method === "POST") {
+        body = await readRequestBody(request);
+      }
+    } catch (error) {
+      if (error instanceof BodyTooLargeError) {
+        sendJson(response, 413, {
+          error: { code: "payload_too_large", message: "Request body exceeds 1MB" },
+        });
+        request.resume();
+        return;
+      }
+      throw error;
+    }
+
+    const hostHeader = request.headers.host ?? `${originHost}:${originPort}`;
+    let url: URL;
+    try {
+      url = new URL(
+        request.url ?? "/",
+        `http://${hostHeader}`,
+      );
+    } catch {
+      sendJson(response, 400, {
+        error: { code: "bad_request", message: "Invalid request URL" },
+      });
+      return;
+    }
+
+    const bodyInit = body
+      ? (body.buffer.slice(
+          body.byteOffset,
+          body.byteOffset + body.byteLength,
+        ) as ArrayBuffer)
+      : undefined;
+
+    const webRequest = new Request(url, {
+      method: request.method ?? "GET",
+      headers: requestHeaders(request),
+      body: bodyInit && bodyInit.byteLength > 0 ? bodyInit : undefined,
+      signal: abort.signal,
+    });
+
+    let webResponse: Response;
+    try {
+      webResponse = await registry(webRequest);
+    } catch (error) {
+      const message = error instanceof Error ? error.stack : String(error);
+      console.error(`Node adapter error: ${message}`);
+      sendJson(response, 500, {
+        error: { code: "internal_error", message: "Internal server error" },
+      });
+      return;
+    }
+
+    response.statusCode = webResponse.status;
+    for (const [name, value] of webResponse.headers) {
+      response.setHeader(name, value);
+    }
+
+    const isHead = (request.method ?? "GET").toUpperCase() === "HEAD";
+    if (
+      isHead ||
+      webResponse.status === 204 ||
+      webResponse.status === 304 ||
+      webResponse.body === null
+    ) {
+      response.end();
+      return;
+    }
+
+    const stream = Readable.fromWeb(
+      webResponse.body as unknown as NodeReadableStream<Uint8Array>,
+    );
+    const onClose = (): void => {
+      if (!response.writableFinished) stream.destroy();
+    };
+    response.once("close", onClose);
+    stream.on("error", (error) => {
+      console.error(`Response stream error: ${error.message}`);
+      response.destroy(error);
+    });
+    stream.pipe(response);
+    response.once("finish", () => response.off("close", onClose));
+  };
+}
+
+/**
+ * Starts the local npm registry HTTP server.
+ */
+export async function startServer(
+  options: StartServerOptions = {},
+): Promise<RunningServer> {
+  const host = options.host ?? "127.0.0.1";
+  const data = resolve(options.data ?? "registry-data");
+  const port = options.port ?? 4321;
+  const handler = createRequestHandler(data, host, port);
+
+  const server = createHttpServer((request, response) => {
+    void handler(request, response).catch((error: unknown) => {
+      const message = error instanceof Error ? error.stack : String(error);
+      console.error(`Unhandled request error: ${message}`);
+      if (!response.headersSent) {
+        sendJson(response, 500, {
+          error: { code: "internal_error", message: "Internal server error" },
+        });
+      } else {
+        response.destroy();
+      }
+    });
+  });
+
+  await new Promise<void>((resolvePromise, rejectPromise) => {
+    server.once("error", rejectPromise);
+    server.listen(port, host, () => {
+      server.off("error", rejectPromise);
+      resolvePromise();
+    });
+  });
+
+  const address = server.address();
+  if (!address || typeof address === "string") {
+    await new Promise<void>((resolvePromise) => server.close(() => resolvePromise()));
+    throw new Error("Server did not bind to a TCP port");
+  }
+
+  return {
+    port: address.port,
+    host,
+    close: () =>
+      new Promise<void>((resolvePromise, rejectPromise) => {
+        server.closeAllConnections();
+        server.close((error) => {
+          if (error) rejectPromise(error);
+          else resolvePromise();
+        });
+      }),
+  };
+}
+
+function parseArgs(argv: string[]): StartServerOptions {
+  const options: StartServerOptions = {};
+  for (let index = 0; index < argv.length; index += 1) {
+    const argument = argv[index]!;
+    // Package managers may forward the `--` separator verbatim.
+    if (argument === "--") continue;
+    const next = (): string => {
+      const value = argv[index + 1];
+      if (value === undefined) {
+        throw new Error(`${argument} requires a value`);
+      }
+      index += 1;
+      return value;
+    };
+    if (argument === "--port") {
+      const raw = next();
+      const port = Number(raw);
+      if (!Number.isInteger(port) || port < 0 || port > 65_535) {
+        throw new Error(`Invalid --port value: ${raw}`);
+      }
+      options.port = port;
+    } else if (argument === "--host") {
+      options.host = next();
+    } else if (argument === "--data") {
+      options.data = next();
+    } else {
+      throw new Error(`Unknown argument: ${argument}`);
+    }
+  }
+  return options;
+}
+
+const isMain =
+  process.argv[1] !== undefined &&
+  import.meta.url === pathToFileURL(process.argv[1]).href;
+
+if (isMain) {
+  try {
+    const options = parseArgs(process.argv.slice(2));
+    const server = await startServer(options);
+    console.log(
+      `mcp-market registry listening on http://${server.host}:${server.port} (data: ${resolve(options.data ?? "registry-data")})`,
+    );
+    const shutdown = (signal: string): void => {
+      console.log(`Received ${signal}, shutting down`);
+      void server.close().finally(() => process.exit(0));
+    };
+    process.once("SIGINT", () => shutdown("SIGINT"));
+    process.once("SIGTERM", () => shutdown("SIGTERM"));
+  } catch (error) {
+    const message = error instanceof Error ? error.message : String(error);
+    console.error(`Failed to start registry: ${message}`);
+    process.exit(1);
+  }
+}

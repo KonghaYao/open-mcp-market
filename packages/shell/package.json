@@ -1,0 +1,13 @@
+{
+  "name": "@mcp-market/shell",
+  "version": "0.0.0",
+  "private": true,
+  "type": "module",
+  "exports": {
+    ".": "./src/main.ts"
+  },
+  "dependencies": {
+    "@modelcontextprotocol/server": "2.4.0",
+    "@mcp-market/sdk": "workspace:*"
+  }
+}

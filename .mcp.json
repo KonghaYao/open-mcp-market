@@ -1,0 +1,24 @@
+{
+  "mcpServers": {
+    "mcp-market-echo": {
+      "type": "stdio",
+      "command": "npx",
+      "args": ["-y", "--@mcp-market:registry=http://127.0.0.1:4321/", "@mcp-market/echo@latest"],
+      "env": {
+        "npm_config_audit": "false",
+        "npm_config_fund": "false",
+        "npm_config_update_notifier": "false"
+      }
+    },
+    "pstack": {
+      "type": "stdio",
+      "command": "npx",
+      "args": ["-y", "--@mcp-market:registry=http://127.0.0.1:4321/", "@mcp-market/pstack-skills@latest"],
+      "env": {
+        "npm_config_audit": "false",
+        "npm_config_fund": "false",
+        "npm_config_update_notifier": "false"
+      }
+    }
+  }
+}

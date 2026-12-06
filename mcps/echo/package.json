@@ -1,0 +1,10 @@
+{
+  "name": "@mcp-market/echo",
+  "version": "0.0.0",
+  "private": true,
+  "type": "module",
+  "dependencies": {
+    "@mcp-market/sdk": "workspace:*",
+    "zod": "^4.6.7"
+  }
+}
