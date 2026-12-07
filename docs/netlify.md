@@ -24,11 +24,18 @@ Netlify 运行面只提供 **npm registry**。pstack 需要长驻进程和可持
 1. `pnpm build:registry`：编译 `mcps/*`，写 `registry-data/packuments` 与
    `registry-data/tarballs`；
 2. `scripts/build-netlify.ts`：把 tarball 复制到
-   `dist/netlify/@mcp-market/<id>/-/`，并写 `_headers`（immutable、octet-stream）。
+   `dist/netlify/@mcp-market/<id>/-/`，写 `_headers`（immutable、octet-stream），
+   并把 `netlify/registry-function.ts` 预打包成自包含的
+   `netlify/functions/registry.mjs`。
 
-函数 `netlify/functions/registry.ts` 只处理 packument 与 npm 协议路由。tarball 通过
-`config.preferStatic = true` 由 CDN 直接返回，不进入函数。`included_files` 只包含
-`registry-data/**`，供函数读取 packument；冷启动不会扫描仓库其他目录。
+函数入口预打包是必要的：Netlify 自己的打包器会把 workspace 包（`@mcp-market/registry`）
+当作外部依赖，运行时再去 `node_modules` 里找它的 TypeScript 入口就会 502
+（`Cannot find module .../packages/registry/src/index.ts`）。`build:netlify` 用 esbuild
+把 workspace 源码内联，并断言产物只 import `node:` 内建模块，出现其他裸导入直接让构建失败。
+
+函数只处理 packument 与 npm 协议路由。tarball 通过 `config.preferStatic = true` 由 CDN
+直接返回，不进入函数。`included_files` 只包含 `registry-data/**`，供函数读取 packument；
+冷启动不会扫描仓库其他目录。
 
 ## 首次部署
 

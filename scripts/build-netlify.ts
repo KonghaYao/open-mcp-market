@@ -1,6 +1,8 @@
+import { build } from "esbuild";
 import {
   copyFile,
   mkdir,
+  readFile,
   readdir,
   rm,
   stat,
@@ -11,6 +13,9 @@ import { join, resolve } from "node:path";
 const rootDir = resolve(process.cwd());
 const registryDir = join(rootDir, "registry-data");
 const publishDir = join(rootDir, "dist", "netlify");
+const functionSource = join(rootDir, "netlify", "registry-function.ts");
+const functionDir = join(rootDir, "netlify", "functions");
+const functionOutput = join(functionDir, "registry.mjs");
 
 async function requireDirectory(directory: string, label: string): Promise<void> {
   try {
@@ -34,6 +39,38 @@ await requireDirectory(join(registryDir, "tarballs"), "tarballs directory");
 const packuments = await readdir(join(registryDir, "packuments"));
 if (packuments.length === 0) {
   throw new Error("registry-data/packuments is empty");
+}
+
+// Netlify's function bundler treats workspace packages as external and then
+// fails at runtime on their TypeScript entrypoints. Bundle the function here so
+// the deployed artifact only imports Node builtins.
+await mkdir(functionDir, { recursive: true });
+await build({
+  entryPoints: [functionSource],
+  outfile: functionOutput,
+  bundle: true,
+  platform: "node",
+  format: "esm",
+  target: "node22",
+  sourcemap: false,
+  minify: false,
+  logLevel: "silent",
+});
+
+const bundle = await readFile(functionOutput, "utf8");
+const externalImports = new Set<string>();
+for (const match of bundle.matchAll(/\bfrom\s+"([^"]+)"/g)) {
+  const specifier = match[1]!;
+  if (!specifier.startsWith("node:") && !specifier.startsWith(".")) {
+    externalImports.add(specifier);
+  }
+}
+if (externalImports.size > 0) {
+  throw new Error(
+    `Netlify function bundle still has external imports: ${[
+      ...externalImports,
+    ].join(", ")}`,
+  );
 }
 
 await rm(publishDir, { recursive: true, force: true });
@@ -69,3 +106,4 @@ console.log(
   `prepared Netlify publish directory ${publishDir} ` +
     `(${packuments.length} packuments, ${tarballCount} tarballs)`,
 );
+console.log(`bundled Netlify function ${functionOutput}`);

@@ -1,4 +1,4 @@
-import { createNetlifyRegistryHandler } from "../registry-handler.js";
+import { createNetlifyRegistryHandler } from "./registry-handler.js";
 
 const handler = createNetlifyRegistryHandler();
 
