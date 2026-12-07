@@ -13,5 +13,5 @@ export default async function refresh(): Promise<Response> {
 }
 
 export const config = {
-  schedule: "*/15 * * * *",
+  schedule: "* * * * *",
 };
