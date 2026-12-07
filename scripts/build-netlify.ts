@@ -28,6 +28,10 @@ const functions = [
     source: join(rootDir, "netlify", "probe.ts"),
     output: join(functionDir, "probe.mjs"),
   },
+  {
+    source: join(rootDir, "netlify", "probe2.ts"),
+    output: join(functionDir, "probe2.mjs"),
+  },
 ];
 
 async function requireDirectory(directory: string, label: string): Promise<void> {
