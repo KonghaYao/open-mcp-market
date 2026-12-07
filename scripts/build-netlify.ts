@@ -1,4 +1,5 @@
 import { build } from "esbuild";
+import { execFile } from "node:child_process";
 import {
   copyFile,
   mkdir,
@@ -10,6 +11,8 @@ import {
 } from "node:fs/promises";
 import { isBuiltin } from "node:module";
 import { join, resolve } from "node:path";
+import { pathToFileURL } from "node:url";
+import { promisify } from "node:util";
 
 const rootDir = resolve(process.cwd());
 const registryDir = join(rootDir, "registry-data");
@@ -74,6 +77,14 @@ for (const entry of functions) {
     sourcemap: false,
     minify: false,
     logLevel: "silent",
+    // Dependencies such as `yaml` ship CommonJS builds that call require() for
+    // Node builtins. In an ESM bundle esbuild turns those into a __require shim
+    // that throws unless a real require exists. Netlify's own bundler used to
+    // inject this banner as a side effect; we deploy with node_bundler = "none"
+    // now, so the bundle must be loadable on its own.
+    banner: {
+      js: 'import { createRequire } from "node:module"; const require = createRequire(import.meta.url);',
+    },
   });
 
   const bundle = await readFile(entry.output, "utf8");
@@ -95,6 +106,20 @@ for (const entry of functions) {
       ].join(", ")}`,
     );
   }
+
+  // A static import scan is not enough: a CommonJS dependency can leave a
+  // `require()` that only fails when the module is evaluated. Netlify deploys
+  // these files with node_bundler = "none", so a bundle that cannot be
+  // imported crashes every request. Load it once in a clean process.
+  await promisify(execFile)(
+    process.execPath,
+    [
+      "--input-type=module",
+      "-e",
+      `await import(${JSON.stringify(pathToFileURL(entry.output).href)});`,
+    ],
+    { timeout: 15_000 },
+  );
 }
 
 await rm(publishDir, { recursive: true, force: true });

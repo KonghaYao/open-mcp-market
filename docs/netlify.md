@@ -33,7 +33,7 @@
 | 入口 | 产物 | 配置 |
 | --- | --- | --- |
 | `netlify/server.ts` | `netlify/functions/api.mjs` | `path: "/*"`、`preferStatic: true` |
-| `netlify/refresh-pstack.ts` | `netlify/functions/pstack-refresh.mjs` | `schedule: "*/15 * * * *"` |
+| `netlify/refresh-pstack.ts` | `netlify/functions/pstack-refresh.mjs` | `schedule: "0 0 * * *"`（UTC，每天一次） |
 
 函数名刻意不复用旧名字（例如 `registry`）。Netlify 曾出现按函数名复用旧构建产物的问题，
 改名后重新发布即可绕开；构建脚本也会先清掉 `netlify/functions/*.mjs`，避免热构建目录
@@ -43,7 +43,15 @@
 `@mcp-market/registry`、`@mcp-market/pstack-server`）当作外部依赖，运行时再去
 `node_modules` 里找它们的 TypeScript 入口就会 502
 （`Cannot find module .../packages/registry/src/index.ts`）。`build:netlify` 用 esbuild
-把 workspace 源码内联，并断言产物只 import Node 内建模块，出现其他裸导入直接让构建失败。
+把 workspace 源码内联，注入 `createRequire` banner（`yaml` 等 CommonJS 依赖会在顶层
+`require("process")`，纯 ESM 产物缺了它会直接抛 `Dynamic require ... is not supported`），
+并做两道断言：产物只 import Node 内建模块，且在一个干净进程里真的能 `import()` 成功。
+
+预打包之外还必须关掉 Netlify 的二次打包：`netlify.toml` 里设置了
+`node_bundler = "none"`。否则 Netlify 的依赖追踪会把仓库源码写进同一个归档路径，
+把 `pstack-refresh.mjs` 换成 `apps/node/src/main.ts` 的转译结果，定时函数加载时直接
+`ERR_MODULE_NOT_FOUND`（本地用 `@netlify/zip-it-and-ship-it` 可以复现：未关闭时归档内
+是 10 KB 的源码副本，关闭后是与磁盘产物 sha256 一致的完整 bundle）。
 
 Netlify 不允许两个函数的 `path` 重叠，所以 pstack 路由没有单独的函数：主函数内部
 按路径分发，`/-/pstack` 与 `/-/pstack/*` 交给 pstack handler，其余交给 registry。
@@ -60,14 +68,17 @@ tarball 通过 `config.preferStatic = true` 由 CDN 直接返回，不进入函�
   （`PSTACK_CACHE_BASE`）；两者都要与线上现状保持一致，改动等于换一份空缓存。
 - blob 按 `sha256` 内容寻址、不可变；manifest 在所有 blob 写完后才写，ref 指针最后
   更新，所以读请求不会看到半个 commit。
-- 定时函数每 15 分钟运行一次。它先带 ETag 请求 GitHub commit API，上游未变化时直接
-  返回，不下载 tarball；只有 commit 变化才重建快照。
+- 定时函数每天 UTC 00:00 运行一次。它先带 ETag 请求 GitHub commit API，上游未变化
+  时直接返回，不下载 tarball；只有 commit 变化才重建快照。
 - 冷缓存时，第一次 `GET /-/pstack/manifest` 会触发一次有预算的同步刷新
   （`PSTACK_NETLIFY_WARMUP_MS`，默认 8 秒），成功后直接返回 manifest。若预算内没
   完成，函数返回 503 + `retry-after`，客户端重试即可：已写入的 blob 会被跳过，
   重试只补剩余部分。
 - refresh 锁默认 30 秒（`PSTACK_LOCK_TTL_MS`）。Netlify 同步函数有执行时长上限，
   被平台终止的刷新不会占着锁等满 5 分钟。
+- 定时函数每次运行都会把 `start` / `done` / `error` 写入 Blobs；`/-/pstack/health`
+  的 `refresh` 字段返回这条记录。Netlify 的定时函数不能通过 URL 手动调用，这个字段
+  是判断 cron 是否真的触发、以及失败原因的主要外部信号。
 - Netlify Blobs 跨部署持久化，所以第一次预热之后，后续部署不需要重新上传全部技能
   文件；`registry-data/` 则相反，不跨部署保留。
 - 手动刷新：`POST /-/pstack/refresh`，设置 `PSTACK_REFRESH_SECRET` 后需要
@@ -79,7 +90,7 @@ pstack 路由：
 | --- | --- |
 | `GET /-/pstack/manifest` | 技能 manifest，`ETag` 为 commit；支持 `If-None-Match` → 304 |
 | `GET /-/pstack/blobs/<sha256>` | 单个技能文件，immutable |
-| `GET /-/pstack/health` | `status`、commit、技能数、文件数；冷缓存返回 503 |
+| `GET /-/pstack/health` | `status`、commit、技能数、文件数、最近一次定时刷新（`refresh`）；冷缓存返回 503 |
 | `POST /-/pstack/refresh` | 配置 secret 后可用 |
 
 ## 环境变量
@@ -157,8 +168,8 @@ curl -s https://<site>.netlify.app/-/pstack/health
   编码斜杠，`verify:deploy` 的第一个检查会失败。
 - **函数冷启动**：packument 与 pstack 请求会触发函数；tarball 由 CDN 直接返回，
   不进入函数。
-- **定时刷新粒度**：上游 commit 变化后，最迟 15 分钟由定时函数写入新快照；需要立即
-  生效时用带 secret 的 `POST /-/pstack/refresh`。
+- **定时刷新粒度**：上游 commit 变化后，最迟在下一次每日定时任务（UTC 00:00）写入
+  新快照；需要立即生效时用带 secret 的 `POST /-/pstack/refresh`。
 - **同步函数超时**：冷缓存预热被限制在 8 秒预算内，其余工作靠后续请求重试完成。
   第一次部署后如果 `verify:deploy` 在重试窗口内仍未通过，看函数日志确认 Blobs 是否
   可达。

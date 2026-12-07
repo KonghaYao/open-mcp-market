@@ -7,11 +7,16 @@
 
 [functions]
   directory = "netlify/functions"
-  node_bundler = "esbuild"
+  # The bundles below are already self-contained ESM built by
+  # scripts/build-netlify.ts. Leave them untouched: Netlify's own bundler
+  # re-traced repo sources into the archive and replaced pstack-refresh.mjs
+  # with apps/node/src/main.ts, which crashed at import time with
+  # ERR_MODULE_NOT_FOUND for @mcp-market/registry/src/index.ts.
+  node_bundler = "none"
   included_files = ["registry-data/**"]
 
 # The schedule is declared here rather than in the generated bundle: Netlify's
 # static schedule detection is more reliable with toml than with a re-exported
-# config object produced by esbuild.
+# config object produced by esbuild. Cron runs in UTC.
 [functions."pstack-refresh"]
-  schedule = "* * * * *"
+  schedule = "0 0 * * *"
