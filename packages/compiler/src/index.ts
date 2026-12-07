@@ -1,4 +1,4 @@
-import { catalogFile, serverName } from "@mcp-market/registry/catalog";
+import { catalogFile, publicBase, serverName } from "@mcp-market/registry/catalog";
 import { contentVersion, nextCatalog } from "./releases.js";
 import { execFile } from "node:child_process";
 import { randomUUID } from "node:crypto";
@@ -32,6 +32,8 @@ const execFileAsync = promisify(execFile);
 
 const ID_PATTERN = /^[a-z0-9][a-z0-9-]*$/;
 const SCOPE = "@mcp-market";
+/** Fallback origin baked into skill clients when no deployment URL is given. */
+const DEFAULT_SERVICE_BASE_URL = "https://mcp-market.netlify.app";
 
 export interface BuildRegistryOptions {
   /** Repository root. Defaults to `process.cwd()`. */
@@ -40,6 +42,11 @@ export interface BuildRegistryOptions {
   filter?: string;
   /** Output for packuments and tarballs. Defaults to `<rootDir>/registry-data`. */
   registryDir?: string;
+  /**
+   * Public origin baked into remote skill clients. Defaults to the production
+   * site; the CLI passes the deployment URL on Netlify.
+   */
+  serviceBaseUrl?: string;
 }
 
 export interface BuiltMcp {
@@ -75,6 +82,8 @@ export interface RegistryManifest extends McpManifest {
 
 export interface BuildRegistryResult {
   builds: BuiltMcp[];
+  /** Origin baked into remote skill clients for this build. */
+  serviceBaseUrl: string;
 }
 
 interface PackumentVersion {
@@ -199,6 +208,12 @@ export function validateMcpDefinition(
       `MCP "${expectedId}" requiredEnv must be an array of strings`,
     );
   }
+  if (
+    definition.skillsRemote !== undefined &&
+    typeof definition.skillsRemote !== "boolean"
+  ) {
+    throw new Error(`MCP "${expectedId}" skillsRemote must be a boolean`);
+  }
 }
 
 function toolManifests(
@@ -239,14 +254,15 @@ class SkillListingTimeoutError extends Error {}
 /**
  * Local skill sources are read at build time so a broken bundle fails the
  * build and the market page can list the skills without running the MCP.
- * Sources that need environment variables (pstack) are skipped: their catalog
- * is served by the remote server at runtime.
+ * Remote sources are skipped: their catalog is served by the deployment at
+ * runtime, and listing them would make builds depend on the live service.
  */
 async function collectSkillSummaries(
   definition: McpDefinition,
   id: string,
 ): Promise<RegistrySkillSummary[]> {
   if (definition.skills === undefined) return [];
+  if (definition.skillsRemote === true) return [];
   if ((definition.requiredEnv ?? []).length > 0) return [];
 
   let timer: NodeJS.Timeout | undefined;
@@ -350,6 +366,7 @@ async function buildMcpModule(
   rootDir: string,
   id: string,
   distDir: string,
+  serviceBaseUrl: string,
 ): Promise<string> {
   const entry = join(rootDir, "mcps", id, "src", "index.ts");
   const outfile = join(distDir, "mcp.mjs");
@@ -365,6 +382,11 @@ async function buildMcpModule(
       minify: false,
       logLevel: "silent",
       absWorkingDir: rootDir,
+      // Remote skill clients need the origin they were built for. Injecting it
+      // here keeps the runtime free of URL environment variables.
+      define: {
+        __MCP_MARKET_SERVICE_URL__: JSON.stringify(serviceBaseUrl),
+      },
       // CommonJS dependencies (yaml, for example) call require() for Node
       // builtins. In ESM output esbuild routes those through a __require shim
       // that throws unless a real require exists, so give the bundle one.
@@ -503,6 +525,7 @@ async function buildOne(
   stageRoot: string,
   shellBundle: string,
   id: string,
+  serviceBaseUrl: string,
 ): Promise<BuiltMcp> {
   const packageName = `${SCOPE}/${id}`;
   const workDir = join(stageRoot, id);
@@ -541,7 +564,7 @@ async function buildOne(
     links = readLinks(sourcePackage.mcpMarket?.links);
   }
 
-  const mcpBundle = await buildMcpModule(rootDir, id, distDir);
+  const mcpBundle = await buildMcpModule(rootDir, id, distDir, serviceBaseUrl);
   if (hasAssets) {
     await cp(assetsSource, join(distDir, "assets"), { recursive: true });
   }
@@ -710,6 +733,9 @@ export async function buildRegistry(
   const registryDir = resolve(
     options.registryDir ?? join(rootDir, "registry-data"),
   );
+  const serviceBaseUrl = publicBase(
+    options.serviceBaseUrl ?? DEFAULT_SERVICE_BASE_URL,
+  );
   const internalIds = new Set(await discoverMcpIds(rootDir));
   if (options.filter !== undefined && !internalIds.has(options.filter)) {
     throw new Error(`No MCP named "${options.filter}" found under ${join(rootDir, "mcps")}`);
@@ -722,7 +748,14 @@ export async function buildRegistry(
     const builds: BuiltMcp[] = [];
     for (const id of ids) {
       builds.push(
-        await buildOne(rootDir, registryDir, stageRoot, shellBundlePath, id),
+        await buildOne(
+          rootDir,
+          registryDir,
+          stageRoot,
+          shellBundlePath,
+          id,
+          serviceBaseUrl,
+        ),
       );
     }
     await mkdir(registryDir, { recursive: true });
@@ -731,7 +764,7 @@ export async function buildRegistry(
       if (serverName(row).length > 200) throw new Error(`Registry name too long: ${row.id}`);
     }
     await atomicWriteFile(join(registryDir, catalogFile), `${JSON.stringify(catalog, null, 2)}\n`);
-    return { builds };
+    return { builds, serviceBaseUrl };
   } finally {
     await rm(stageRoot, { recursive: true, force: true });
   }

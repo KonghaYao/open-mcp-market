@@ -137,6 +137,9 @@ pnpm dev
 
 启动日志会打印实际端口。测试使用 `port: 0`，不会占用 4321。若本机 4321 已被占用，用上面的 `--port` 命令换一个端口。
 
+`pnpm build` 默认把生产站点写入技能客户端。要在本地安装 pstack/openspec 并连接本地技能源，用
+`pnpm build:registry --service-base-url http://127.0.0.1:4321 && pnpm build:node` 重新构建；`pnpm dev` 已自动注入 `http://127.0.0.1:4321`。
+
 ### npm 配置
 
 在项目目录写一个 `.npmrc`，把 scope 指向本地 registry：
@@ -187,10 +190,10 @@ npm install --save-exact "@mcp-market/echo@${ECHO_VERSION:?}" --no-audit --no-fu
 
 仓库内置两个 **skills-only** MCP。两者都不携带技能快照，只从技能缓存服务同步：
 
-| MCP | 上游 | 路由 | 必需环境变量 |
+| MCP | 上游 | 路由 | 运行时配置 |
 | --- | --- | --- | --- |
-| `@mcp-market/pstack-skills` | [`cursor/plugins`](https://github.com/cursor/plugins)（`pstack/skills`，MIT，Lauren Tan） | `/-/pstack/*` | `PSTACK_SERVER_URL` |
-| `@mcp-market/openspec` | [`Fission-AI/OpenSpec`](https://github.com/Fission-AI/OpenSpec)（`skills`，MIT） | `/-/openspec/*` | `OPENSPEC_SERVER_URL` |
+| `@mcp-market/pstack-skills` | [`cursor/plugins`](https://github.com/cursor/plugins)（`pstack/skills`，MIT，Lauren Tan） | `/-/pstack/*` | 无（服务基址构建期注入） |
+| `@mcp-market/openspec` | [`Fission-AI/OpenSpec`](https://github.com/Fission-AI/OpenSpec)（`skills`，MIT） | `/-/openspec/*` | 无（服务基址构建期注入） |
 
 两个包都不暴露工具，技能通过官方 **MCP Skills 扩展**（SEP-2640，
 `io.modelcontextprotocol/skills`）发布；`skills/list`、`skills/get` 和 `skill://`
@@ -237,8 +240,9 @@ Netlify 函数）引用，不会进入 npx 安装包。它用 `unstorage` 缓存
 `mcps/pstack-skills` 与 `mcps/openspec` 都只依赖 `@mcp-market/sdk` 的 `./client`
 和 `./node-cache`：
 
-- 必须设置 `PSTACK_SERVER_URL` / `OPENSPEC_SERVER_URL`，否则 shell 在启动时报告
-  缺少必需环境变量。
+- 服务基址在构建期由 compiler 注入 bundle（Netlify 取 `MCP_REGISTRY_PUBLIC_BASE_URL` /
+  `DEPLOY_PRIME_URL` / `URL`；本地 `pnpm dev` 注入 `http://127.0.0.1:4321`）。运行期
+  不读取 URL 环境变量，也不需要任何必填配置。
 - pstack client 使用默认路由 `/-/pstack`；openspec client 传入
   `routeBase: "/-/openspec"`，读取 `/-/openspec/manifest` 与
   `/-/openspec/blobs/<sha256>`。
@@ -255,7 +259,7 @@ Netlify 函数）引用，不会进入 npx 安装包。它用 `unstorage` 缓存
 BASE=http://127.0.0.1:4321
 PSTACK_VERSION=$(curl -fsS "$BASE/v0.1/servers/io.github.konghayao%2Fpstack-skills/versions/latest" |
   node -p 'JSON.parse(require("fs").readFileSync(0)).server.packages[0].version')
-PSTACK_SERVER_URL="$BASE/" npx -y --@mcp-market:registry="$BASE/" "@mcp-market/pstack-skills@${PSTACK_VERSION:?}"
+npx -y --@mcp-market:registry="$BASE/" "@mcp-market/pstack-skills@${PSTACK_VERSION:?}"
 ```
 
 仓库不 vendor 技能快照：没有 `scripts/vendor-pstack-skills.ts`，也没有
@@ -302,7 +306,10 @@ curl -fsS 'https://market.example.org/v0.1/servers?version=latest&search=openspe
 curl -fsS 'https://market.example.org/v0.1/servers/io.github.konghayao%2Fopenspec/versions/latest'
 ```
 
-`PSTACK_SERVER_URL` 和 `OPENSPEC_SERVER_URL` 是技能服务的基址。两者的公开默认值来自 Registry 返回的 `environmentVariables`。本地运行时请确保启用了对应技能源。
+两个技能客户端的服务基址在构建期写入 bundle，运行期不读取 `PSTACK_SERVER_URL` /
+`OPENSPEC_SERVER_URL`；Registry 条目的 `environmentVariables` 为空。要在自定义端口本地
+验证技能客户端，构建时指定 `--service-base-url http://127.0.0.1:<port>`，并确保启用了
+对应技能源。
 
 ## 新增 MCP
 
@@ -341,7 +348,7 @@ export default defineMcp({
 - **无发布端点**：registry 只读；`POST/GET` 都不是上传入口。上架只发生在构建机写文件时。
 - **构建执行仓库代码**：compiler 会 esbuild 并在 Node 中动态 import 每个 MCP，构建机必须把 `mcps/` 当作可信代码。
 - **环境变量是密钥通道**：`requiredEnv` 只存变量名；shell 只检查是否存在，不打印值。MCP 自己通过 `ToolContext.env` 或 `process.env` 读取本地环境变量；没有任何值会被回传给 registry。`GITHUB_TOKEN` 只由技能缓存 server 读取，不会进入 client。
-- **技能缓存数据面独立**：只有 server（`@mcp-market/pstack-server`）访问 GitHub；两个 client 包分别只与 `PSTACK_SERVER_URL` / `OPENSPEC_SERVER_URL` 通信。server 代码在 private workspace 包中，不会被打进 npx bundle。
+- **技能缓存数据面独立**：只有 server（`@mcp-market/pstack-server`）访问 GitHub；两个 client 包只与构建期内置的部署基址通信。server 代码在 private workspace 包中，不会被打进 npx bundle。
 - **普通 MCP 包自包含**：除 pstack-skills 与 openspec 需要在线技能缓存服务外，其他 MCP 的运行时依赖全部打进 tarball；registry 关闭后已安装的普通包仍可运行。
 - **stdout 只允许 JSON-RPC**：shell 启动时把 `console.log/info/debug` 重定向到 stderr；工具异常只写 stderr。
 - **路径约束**：registry 先解码一次，拒绝二次编码、`..`、反斜杠、未知 scope；存储层再次校验路径必须位于 `registry-data` 内。
@@ -358,9 +365,9 @@ pnpm verify        # typecheck + unit + build + e2e
 
 单元测试覆盖 echo、pstack-skills、openspec、pstack-server、Netlify dispatch 与 SDK
 client：pstack/openspec 测试用 `buildMcpInto` 构建真实的 npx 包，验证 skills-only、
-必需环境变量，以及包内不含 `SKILL.md`、`assets` 或 server 源码（openspec 还确认不
-夹带上游 LICENSE）；pstack 测试以子进程连接假 upstream + memory storage 的 pstack
-server，验证 2 个技能、文本/二进制文件、`If-None-Match` 304 协商和本地 blob 落盘；
+构建期注入的服务基址、无必需环境变量，以及包内不含 `SKILL.md`、`assets` 或 server 源码
+（openspec 还确认不夹带上游 LICENSE）；pstack 测试以子进程连接假 upstream + memory
+storage 的 pstack server，验证 2 个技能、文本/二进制文件、`If-None-Match` 304 协商和本地 blob 落盘；
 server 测试覆盖冷启动、ETag、HEAD、blob、notModified/up-to-date/force、refresh 锁、
 Bearer 鉴权、缓存 key 布局、`routeBase` 与 commit 不一致保护；dispatch 测试确认
 `/-/pstack` 与 `/-/openspec` 前缀进入各自 handler；另有包纯净性测试，确认 server

@@ -65,7 +65,6 @@ async function assertEchoWorks(
 beforeAll(async () => {
   tempRoot = await makeTempDir("mcp-e2e-");
   const data = join(tempRoot, "registry-data");
-  await buildRegistry({ rootDir: repoRoot, registryDir: data });
   server = await startServer({
     port: 0,
     host: "127.0.0.1",
@@ -82,6 +81,12 @@ beforeAll(async () => {
     },
   });
   registryUrl = `http://127.0.0.1:${server.port}/`;
+  // Build after the port is known: remote skill clients bake this origin.
+  await buildRegistry({
+    rootDir: repoRoot,
+    registryDir: data,
+    serviceBaseUrl: registryUrl,
+  });
 
   const npmrc = join(tempRoot, ".npmrc");
   await writeFile(
@@ -136,12 +141,11 @@ describe("real npm/npx end-to-end", () => {
     }), "registry discovery");
   });
 
-  it("exposes both service URL defaults and serves the corresponding manifests", async () => {
+  it("ships skill clients with a baked service URL and no required environment", async () => {
     for (const [id, route] of [["openspec", "openspec"], ["pstack-skills", "pstack"]]) {
-      const entry = await (await fetch(`${registryUrl}v0.1/servers/io.github.konghayao%2F${id}/versions/latest`)).json();
-      const input = entry.server.packages[0].environmentVariables[0];
-      expect(input).toMatchObject({ name: route.toUpperCase() + "_SERVER_URL", isRequired: true, default: registryUrl });
-      expect((await fetch(`${input.default}-/${route}/manifest`)).status).toBe(200);
+      const entry = await (await fetch(`${registryUrl}v0.1/servers/io.github.konghayao%2F${id}/versions/latest`)).json() as ServerResponse;
+      expect(entry.server.packages![0]!.environmentVariables).toEqual([]);
+      expect((await fetch(`${registryUrl}-/${route}/manifest`)).status).toBe(200);
     }
   });
 
@@ -165,7 +169,6 @@ describe("real npm/npx end-to-end", () => {
       cwd: tempRoot,
       env: {
         ...npmEnv,
-        PSTACK_SERVER_URL: `http://127.0.0.1:${server.port}/`,
         PSTACK_CACHE_DIR: join(tempRoot, "pstack-client-cache"),
         PSTACK_REVALIDATE_MS: "0",
       },

@@ -3,6 +3,9 @@ import { createRemoteSkillSource } from "@mcp-market/sdk/client";
 import { createFileSkillCache } from "@mcp-market/sdk/node-cache";
 import type { SkillSource } from "@mcp-market/sdk/skills";
 
+/** Injected by the compiler; the origin this package was built for. */
+declare const __MCP_MARKET_SERVICE_URL__: string;
+
 /**
  * Revalidate on every operation by default: the manifest request is a cheap
  * conditional GET, and a 304 keeps the previously synced manifest.
@@ -17,12 +20,8 @@ let source: SkillSource | undefined;
 
 function getSource(): SkillSource {
   if (source) return source;
-  const serverUrl = process.env.OPENSPEC_SERVER_URL;
-  if (!serverUrl) {
-    throw new Error("OPENSPEC_SERVER_URL is required");
-  }
   source = createRemoteSkillSource({
-    baseUrl: serverUrl,
+    baseUrl: __MCP_MARKET_SERVICE_URL__,
     routeBase: "/-/openspec",
     cache: createFileSkillCache({
       namespace: "openspec-skills",
@@ -50,7 +49,6 @@ export default defineMcp({
   description:
     "OpenSpec Agent Skills（MIT，源自 Fission-AI/OpenSpec）：通过官方 MCP Skills 扩展提供，内容由技能缓存服务同步，MCP 客户端负责本地缓存。",
   skills,
+  skillsRemote: true,
   tools: [],
-  serviceUrlEnv: "OPENSPEC_SERVER_URL",
-  requiredEnv: ["OPENSPEC_SERVER_URL"],
 });

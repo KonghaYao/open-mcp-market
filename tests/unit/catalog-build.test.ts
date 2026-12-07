@@ -28,7 +28,8 @@ it("publishes exact per-version records, keeps filtered siblings and retires rem
     expect(first).toHaveLength(2);
     const original = first.find((r) => r.id === "echo")!;
     const other = first.find((r) => r.id === "openspec")!;
-    expect(other.serviceUrlEnv).toBe("OPENSPEC_SERVER_URL");
+    expect(other.requiredEnv).toEqual([]);
+    expect(other.serviceUrlEnv).toBeUndefined();
 
     // An empty output directory must still generate the same package version.
     const clean = await buildRegistry({

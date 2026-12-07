@@ -284,7 +284,7 @@ client 侧行为：
 - `revalidateMs` 默认 0：每次操作都发条件请求，304 时复用缓存；设为正数可在该时间窗口内跳过请求；
 - manifest 304 复用缓存；网络异常/非 2xx 且缓存合法时回退；
 - blob 命中本地 digest 后不再请求；下载后校验 size 和 sha256，失败不写缓存；
-- `PSTACK_SERVER_URL` / `OPENSPEC_SERVER_URL` 是对应客户端的必需环境变量，缺少时 shell 退出；
+- 服务基址由 compiler 在构建期通过 `__MCP_MARKET_SERVICE_URL__` define 注入（`serviceBaseUrl` 选项；Netlify 取部署地址，本地 `pnpm dev` 取 `127.0.0.1:4321`），运行期不读取 URL 环境变量；
 - 不包含 server-only 代码，两个包内都只有 `dist/shell.mjs`、`dist/mcp.mjs`、`dist/manifest.json`；`pstack-skills` 额外带上游 MIT `LICENSE`，`openspec` 不带任何上游技能或许可证副本。
 
 ## 6. MCP Registry 与 npm 分发
@@ -367,7 +367,7 @@ packument 响应头：`application/json; charset=utf-8`、`Cache-Control: no-cac
 - unit registry：GET/HEAD、编码、404/405、audit、origin 重写、路径穿越。
 - unit shell：官方 client 连接编译后的 `shell.mjs`，完成 initialize/list/call；缺失 env、manifest 与定义不一致时退出。
 - unit pstack-skills：用假 upstream + memory storage 启动真实 pstack server，构建并运行编译后的 npx 包；验证 2 个技能、文本/二进制读取、`If-None-Match` → 304、本地 manifest/blob 落盘和 MIT license。
-- unit openspec：构建真实 npx 包，验证 `OPENSPEC_SERVER_URL`、skills-only、不含 `SKILL.md`/`assets`/上游 LICENSE，bundle 包含 `/-/openspec` 且不含 GitHub/unstorage 代码。
+- unit openspec：构建真实 npx 包，验证构建期注入的服务基址、skills-only、不含 `SKILL.md`/`assets`/上游 LICENSE，bundle 包含 `/-/openspec` 且不含 GitHub/unstorage 代码。
 - unit pstack-server：冷启动 503、refresh 成功/notModified/up-to-date/force/locked、ETag 与条件请求、HEAD、blob、Bearer 鉴权、缓存 key 布局、`routeBase`、commit 不一致保护。
 - unit sdk-client：首次 200、`revalidateMs=0` 二次 304、长 TTL 不请求、网络回退、非法 manifest 不落盘、blob size/digest 校验、缓存命中不请求、baseUrl 去尾斜杠、自定义 `routeBase`。
 - unit package purity：client bundle 不含 GitHub/unstorage/pstack-server 标记，tarball 不含 `node_modules` 或 server 源码。

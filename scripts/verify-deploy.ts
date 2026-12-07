@@ -62,11 +62,10 @@ async function checkRegistry(): Promise<Map<string, string>> {
           pkg.transport.type !== "stdio" || pkg.version !== version || pkg.registryBaseUrl !== baseUrl + "/") {
         throw new Error(`${name}: invalid release, npm version or public origin`);
       }
-      const expected = { "@mcp-market/openspec": "OPENSPEC_SERVER_URL",
-        "@mcp-market/pstack-skills": "PSTACK_SERVER_URL" }[pkg.identifier];
-      if (expected && !pkg.environmentVariables.some((v) =>
-        v.name === expected && v.isRequired && v.default === pkg.registryBaseUrl)) {
-        throw new Error(`${name}: missing service URL default for ${expected}`);
+      const skillClient = pkg.identifier === "@mcp-market/openspec" ||
+        pkg.identifier === "@mcp-market/pstack-skills";
+      if (skillClient && pkg.environmentVariables.length > 0) {
+        throw new Error(`${name}: skill client must not declare environment variables`);
       }
       if (packages.has(pkg.identifier)) throw new Error(`Duplicate latest: ${name}`);
       packages.set(pkg.identifier, pkg.version);

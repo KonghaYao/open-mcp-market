@@ -3,6 +3,9 @@ import { createRemoteSkillSource } from "@mcp-market/sdk/client";
 import { createFileSkillCache } from "@mcp-market/sdk/node-cache";
 import type { SkillSource } from "@mcp-market/sdk/skills";
 
+/** Injected by the compiler; the origin this package was built for. */
+declare const __MCP_MARKET_SERVICE_URL__: string;
+
 /**
  * Revalidate on every operation by default: the manifest request is a cheap
  * conditional GET, and a 304 keeps the previously synced manifest.
@@ -17,12 +20,8 @@ let source: SkillSource | undefined;
 
 function getSource(): SkillSource {
   if (source) return source;
-  const serverUrl = process.env.PSTACK_SERVER_URL;
-  if (!serverUrl) {
-    throw new Error("PSTACK_SERVER_URL is required");
-  }
   source = createRemoteSkillSource({
-    baseUrl: serverUrl,
+    baseUrl: __MCP_MARKET_SERVICE_URL__,
     cache: createFileSkillCache({
       namespace: "pstack-skills",
       envVar: "PSTACK_CACHE_DIR",
@@ -48,7 +47,6 @@ export default defineMcp({
   description:
     "pstack Agent Skills（MIT，Lauren Tan，源自 cursor/plugins）：通过官方 MCP Skills 扩展提供，内容由 pstack server 同步。",
   skills,
+  skillsRemote: true,
   tools: [],
-  serviceUrlEnv: "PSTACK_SERVER_URL",
-  requiredEnv: ["PSTACK_SERVER_URL"],
 });

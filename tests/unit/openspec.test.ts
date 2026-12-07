@@ -25,7 +25,7 @@ function baseEnv(): Record<string, string> {
 
 beforeAll(async () => {
   tempRoot = await makeTempDir("mcp-openspec-test-");
-  const built = await buildMcpInto(tempRoot, "openspec");
+  const built = await buildMcpInto(tempRoot, "openspec", "https://openspec.test");
   registryDir = built.registryDir;
   const extractRoot = join(tempRoot, "extract");
   await mkdir(extractRoot);
@@ -44,7 +44,6 @@ async function withClient<T>(run: (client: Client) => Promise<T>): Promise<T> {
     env: {
       ...baseEnv(),
       // The source is lazy; capability negotiation must not contact the server.
-      OPENSPEC_SERVER_URL: "http://127.0.0.1:9",
     },
   });
   const stderr: string[] = [];
@@ -63,12 +62,12 @@ async function withClient<T>(run: (client: Client) => Promise<T>): Promise<T> {
 }
 
 describe("compiled openspec remote client", () => {
-  it("requires OPENSPEC_SERVER_URL and exposes no tools", async () => {
+  it("bakes the service URL and requires no environment", async () => {
     const manifest = JSON.parse(
       await readFile(join(packageDir, "dist", "manifest.json"), "utf8"),
     ) as { requiredEnv?: string[]; tools?: unknown[] };
 
-    expect(manifest.requiredEnv).toEqual(["OPENSPEC_SERVER_URL"]);
+    expect(manifest.requiredEnv).toEqual([]);
     expect(manifest.tools).toEqual([]);
   });
 
@@ -84,7 +83,7 @@ describe("compiled openspec remote client", () => {
 
     expect(manifest.hasSkills).toBe(true);
     expect(manifest.skills).toEqual([]);
-    expect(manifest.requiredEnv).toEqual(["OPENSPEC_SERVER_URL"]);
+    expect(manifest.requiredEnv).toEqual([]);
     expect(manifest.links?.source).toBe(
       "https://github.com/Fission-AI/OpenSpec",
     );
@@ -108,7 +107,8 @@ describe("compiled openspec remote client", () => {
   it("bundles the /-/openspec client and is skills-only at runtime", async () => {
     const mcp = await readFile(join(packageDir, "dist", "mcp.mjs"), "utf8");
     expect(mcp).toContain("/-/openspec");
-    expect(mcp).toContain("OPENSPEC_SERVER_URL");
+    expect(mcp).toContain("https://openspec.test");
+    expect(mcp).not.toContain("OPENSPEC_SERVER_URL");
     expect(mcp).not.toContain("createStaticSkillSource");
     // GitHub, tar, and unstorage code stays in the server package.
     expect(mcp).not.toContain("unstorage");

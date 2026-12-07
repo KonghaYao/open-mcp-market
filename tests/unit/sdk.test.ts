@@ -9,6 +9,18 @@ const tool = defineTool({
   handler: async ({ text }) => ({ content: [{ type: "text", text }] }),
 });
 
+const skills = {
+  async list() {
+    return { skills: [] };
+  },
+  async get() {
+    return undefined;
+  },
+  async read() {
+    return undefined;
+  },
+};
+
 describe("sdk definition validation", () => {
   it("accepts a valid definition and keeps the tool schema", () => {
     const definition = defineMcp({
@@ -41,20 +53,31 @@ describe("sdk definition validation", () => {
     const definition = defineMcp({
       name: "skills-only",
       tools: [],
-      skills: {
-        async list() {
-          return { skills: [] };
-        },
-        async get() {
-          return undefined;
-        },
-        async read() {
-          return undefined;
-        },
-      },
+      skills,
     });
     expect(definition.tools).toEqual([]);
     expect(definition.skills).toBeDefined();
+  });
+
+  it("accepts a remote skills definition without a URL environment", () => {
+    const definition = defineMcp({
+      name: "remote-skills",
+      tools: [],
+      skills,
+      skillsRemote: true,
+    });
+    expect(definition.skillsRemote).toBe(true);
+    expect(definition.requiredEnv).toBeUndefined();
+  });
+
+  it("rejects a non-boolean skillsRemote", () => {
+    expect(() =>
+      defineMcp({
+        name: "bad-remote",
+        tools: [tool],
+        skillsRemote: "yes" as never,
+      }),
+    ).toThrow(/skillsRemote/);
   });
 
   it("rejects duplicate tool names", () => {

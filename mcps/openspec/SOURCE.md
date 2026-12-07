@@ -10,9 +10,10 @@ The OpenSpec Agent Skills served by this MCP come from:
 
 This repository does **not** vendor the skill files. `mcps/openspec` is a thin
 sync client: it reads the manifest and blobs from the shared skills cache at
-`/-/openspec/*`, configured through `OPENSPEC_SERVER_URL`. The cache server
-tracks the upstream repository and refreshes its snapshot; the locked commit
-above records the revision used for preview verification, not a bundled copy.
+`/-/openspec/*`. The public origin is baked in at build time; no URL
+environment variable is read at runtime. The cache server tracks the upstream
+repository and refreshes its snapshot; the locked commit above records the
+revision used for preview verification, not a bundled copy.
 
 Upstream content changes are picked up by the server, not by editing this
 package.

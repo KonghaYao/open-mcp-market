@@ -1,7 +1,12 @@
 import { buildRegistry } from "@mcp-market/compiler";
 
-function parseArgs(argv: string[]): { filter?: string } {
-  const options: { filter?: string } = {};
+interface BuildOptions {
+  filter?: string;
+  serviceBaseUrl?: string;
+}
+
+function parseArgs(argv: string[]): BuildOptions {
+  const options: BuildOptions = {};
   for (let index = 0; index < argv.length; index += 1) {
     const argument = argv[index]!;
     if (argument === "--filter") {
@@ -9,8 +14,15 @@ function parseArgs(argv: string[]): { filter?: string } {
       if (!value) throw new Error("--filter requires an MCP id");
       options.filter = value;
       index += 1;
+    } else if (argument === "--service-base-url") {
+      const value = argv[index + 1];
+      if (!value) throw new Error("--service-base-url requires a URL");
+      options.serviceBaseUrl = value;
+      index += 1;
     } else if (argument === "--help" || argument === "-h") {
-      console.log("Usage: tsx scripts/build-registry.ts [--filter <id>]");
+      console.log(
+        "Usage: tsx scripts/build-registry.ts [--filter <id>] [--service-base-url <url>]",
+      );
       process.exit(0);
     } else {
       throw new Error(`Unknown argument: ${argument}`);
@@ -21,10 +33,19 @@ function parseArgs(argv: string[]): { filter?: string } {
 
 try {
   const options = parseArgs(process.argv.slice(2));
+  // Netlify injects the deployment origin at build time. Baking it into the
+  // skill clients keeps them working without any runtime URL variable.
+  const deployUrl =
+    process.env.MCP_REGISTRY_PUBLIC_BASE_URL ??
+    process.env.DEPLOY_PRIME_URL ??
+    process.env.URL;
+  const serviceBaseUrl = options.serviceBaseUrl ?? deployUrl;
   const result = await buildRegistry({
     rootDir: process.cwd(),
     ...(options.filter ? { filter: options.filter } : {}),
+    ...(serviceBaseUrl ? { serviceBaseUrl } : {}),
   });
+  console.log(`service base: ${result.serviceBaseUrl}`);
   for (const build of result.builds) {
     console.log(`built ${build.packageName}@${build.version}`);
     console.log(`  tarball:   ${build.tarballPath}`);

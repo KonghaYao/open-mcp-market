@@ -77,6 +77,12 @@ export interface McpDefinition {
   readonly skills?: SkillSource;
   /** URI prefix every skill URI starts with. Default `skill://`. */
   readonly skillsBaseUri?: string;
+  /**
+   * The skills source is a remote service. The compiler skips build-time
+   * `skills.list()` for these packages; the deployment serves the live
+   * catalog instead.
+   */
+  readonly skillsRemote?: boolean;
   /** Environment variable names that must be present before the MCP starts. */
   readonly requiredEnv?: readonly string[];
   /** A required URL whose public default is the origin serving this package. */
@@ -202,6 +208,15 @@ export function defineMcp(definition: McpDefinition): McpDefinition {
         `@mcp-market/sdk: MCP "${definition.name}" skillsBaseUri must be a "scheme://" URI`,
       );
     }
+  }
+
+  if (
+    definition.skillsRemote !== undefined &&
+    typeof definition.skillsRemote !== "boolean"
+  ) {
+    throw new Error(
+      `@mcp-market/sdk: MCP "${definition.name}" skillsRemote must be a boolean`,
+    );
   }
 
   return definition;

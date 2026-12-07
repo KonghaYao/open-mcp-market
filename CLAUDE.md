@@ -27,10 +27,11 @@
 - 技能缓存只有一套底层实现：`packages/pstack-server` + `unstorage`（Netlify Blobs）。客户端只有一套同步实现：`@mcp-market/sdk/client` + `@mcp-market/sdk/node-cache`。
 - 增加新的技能源时，复用现有实现：给 `createPstackServer` 和 `createRemoteSkillSource` 传不同的 `routeBase` / `cacheBase` / 上游配置，共享同一个 Blobs store。**不要**新增一个缓存层、复制一份缓存代码，或重写底层同步逻辑。
 - 当前路由与客户端：
-  - `/-/pstack/*` → `@mcp-market/pstack-skills`，环境变量 `PSTACK_SERVER_URL`，缓存目录由 `PSTACK_CACHE_DIR` 控制。
-  - `/-/openspec/*` → `@mcp-market/openspec`，环境变量 `OPENSPEC_SERVER_URL`，缓存目录由 `OPENSPEC_CACHE_DIR` 控制。
+  - `/-/pstack/*` → `@mcp-market/pstack-skills`，服务基址构建期注入，缓存目录由 `PSTACK_CACHE_DIR` 控制。
+  - `/-/openspec/*` → `@mcp-market/openspec`，服务基址构建期注入，缓存目录由 `OPENSPEC_CACHE_DIR` 控制。
+- 技能客户端的服务基址由 compiler 的 `__MCP_MARKET_SERVICE_URL__` define 注入（`serviceBaseUrl` 构建选项），运行期不读取 URL 环境变量；本地/测试用 `--service-base-url` 或 `serviceBaseUrl` 覆盖。
 - 客户端默认每次操作都带 `If-None-Match`（`*_REVALIDATE_MS=0`），304 复用本地 manifest；blob 按 `sha256` 内容寻址，写入前校验 size 与 digest。
-- 远端技能的 `requiredEnv` 非空，因此构建期不会调用 `skills.list()`；市场页通过同源 `/-/<source>/manifest` 读取实时技能目录。
+- 远端技能以 `skillsRemote: true` 标记，因此构建期不会调用 `skills.list()`；市场页通过同源 `/-/<source>/manifest` 读取实时技能目录。
 
 ## 运行单元
 

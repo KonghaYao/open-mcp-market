@@ -57,7 +57,7 @@ beforeAll(async () => {
   await pstack.refresh();
   http = await startPstackHttpServer(pstack);
 
-  const built = await buildMcpInto(tempRoot, "pstack-skills");
+  const built = await buildMcpInto(tempRoot, "pstack-skills", http.url);
   const extractRoot = join(tempRoot, "extract");
   await mkdir(extractRoot);
   packageDir = await extractPackage(built.tarballPath, extractRoot);
@@ -76,7 +76,6 @@ async function withClient<T>(run: (client: Client) => Promise<T>): Promise<T> {
     stderr: "pipe",
     env: {
       ...baseEnv(),
-      PSTACK_SERVER_URL: http.url,
       PSTACK_CACHE_DIR: clientCache,
       // 每次 skill 操作都重新协商 manifest。
       PSTACK_REVALIDATE_MS: "0",
@@ -112,6 +111,17 @@ describe("compiled pstack-skills over stdio", () => {
       await readFile(join(packageDir, "package.json"), "utf8"),
     );
     expect(packageJson.license).toBe("MIT");
+  });
+
+  it("bakes the service URL and requires no environment", async () => {
+    const manifest = JSON.parse(
+      await readFile(join(packageDir, "dist", "manifest.json"), "utf8"),
+    ) as { requiredEnv?: string[] };
+    expect(manifest.requiredEnv).toEqual([]);
+
+    const mcp = await readFile(join(packageDir, "dist", "mcp.mjs"), "utf8");
+    expect(mcp).toContain(http.url);
+    expect(mcp).not.toContain("PSTACK_SERVER_URL");
   });
 
   it("is skills-only: no tools are exposed", async () => {

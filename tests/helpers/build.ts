@@ -18,6 +18,7 @@ export async function cleanup(dir: string): Promise<void> {
 export async function buildMcpInto(
   tempRoot: string,
   id: string,
+  serviceBaseUrl?: string,
 ): Promise<{
   registryDir: string;
   version: string;
@@ -29,6 +30,7 @@ export async function buildMcpInto(
     rootDir: repoRoot,
     filter: id,
     registryDir,
+    ...(serviceBaseUrl ? { serviceBaseUrl } : {}),
   });
   const build = result.builds[0];
   if (!build) throw new Error("buildRegistry returned no builds");

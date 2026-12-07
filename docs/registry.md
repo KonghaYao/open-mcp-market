@@ -37,14 +37,14 @@ curl -fsS "$BASE/v0.1/servers/io.github.konghayao%2Fopenspec/versions/latest"
 1. 客户端读取 `server.name`、`server.version` 和 `_meta["io.modelcontextprotocol.registry/official"]` 中的 `status`、`isLatest`、时间戳。展示和安装时检查状态。
 2. 每个可安装版本都提供一个 `packages[]` 条目。`registryType=npm`，`transport.type=stdio`，`runtimeHint=npx`。目前仓库的三个 MCP 均通过 stdio 运行。技能缓存使用 HTTP，但这些地址不是 Streamable HTTP MCP 端点。
 3. `registryBaseUrl` 指向本部署提供的 npm 包源。把 `--@mcp-market:registry=<registryBaseUrl>` 放在包规格前，包规格由 `identifier`、`@` 和精确 `version` 组成。这样调用只改变该 scope 的下载来源。禁止把目录路径 `/v0.1` 拼入 npm 源。
-4. `requiredEnv` 映射为标准 `environmentVariables`。SDK 的 `serviceUrlEnv` 可指定一个必需的公开服务地址，该变量的 `default` 在请求时填入站点基址。其他变量只公布名称与必需性。调用方需将默认值或用户提供值传给子进程。
+4. `requiredEnv` 映射为标准 `environmentVariables`。内置的两个技能客户端不声明 URL 环境变量：部署基址在构建期写入 bundle，条目的 `environmentVariables` 为空。SDK 的 `serviceUrlEnv` 仍可供需要由 Registry 公布默认值的包使用；调用方需将默认值或用户提供值传给子进程。
 5. 对外接口无需任何 Peri 私有字段。客户端自行保存安装来源，决定何时手动更新。
 
 | 内部定义 | npm 标识 | 必填环境 |
 |---|---|---|
 | echo | `@mcp-market/echo` | 无 |
-| openspec | `@mcp-market/openspec` | `OPENSPEC_SERVER_URL` |
-| pstack-skills | `@mcp-market/pstack-skills` | `PSTACK_SERVER_URL` |
+| openspec | `@mcp-market/openspec` | 无（服务基址构建期内置） |
+| pstack-skills | `@mcp-market/pstack-skills` | 无（服务基址构建期内置） |
 
 ## 路由迁移
 
@@ -65,7 +65,7 @@ curl -fsS "$BASE/v0.1/servers/io.github.konghayao%2Fopenspec/versions/latest"
 - 升级时先完整执行 `pnpm build:registry`。历史 npm 包保持原下载路径。旧构建缺少逐版依赖快照，目录不会用今天的环境声明冒充旧版本。
 - 保留 `registry-data` 的部署可提供仍有包文件的历史记录和下架标记。过滤构建保留其他已构建的内部条目。完整构建应在独立输出目录完成，再切换部署，避免并发写同一目录。
 - 干净构建只保证当前版本，时间戳反映该快照的生成时间。需要跨部署持续提供旧版本或增量同步时，须持久保留上次的目录与包产物。相同内容可复现精确版本，已移除的包仍可能无法重新下载。
-- 生产建议显式设置 `MCP_REGISTRY_PUBLIC_BASE_URL` 为稳定 HTTPS 基址。该值统一用于 npm 源、tarball 和技能服务默认地址。反向代理须校验 Host，保留编码路径，挂载子路径时先剥离对应前缀。不要把复用的预览站点域名写入生产配置。
+- 生产建议显式设置 `MCP_REGISTRY_PUBLIC_BASE_URL` 为稳定 HTTPS 基址。该值统一用于 npm 源、tarball，并在构建期写入两个技能客户端的 bundle。反向代理须校验 Host，保留编码路径，挂载子路径时先剥离对应前缀。不要把复用的预览站点域名写入生产配置。
 - Node 上启动 `node dist/node.mjs --pstack --openspec` 才能同时提供两个技能源。Netlify 默认挂载两者。不要把需要保密的包或文件放进匿名市场。
 
 ## 验证
