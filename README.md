@@ -54,7 +54,7 @@ mcp-market/
 │  ├─ shell/             预打包的 stdio 服务壳
 │  └─ registry/          Web 标准 npm registry handler + 文件存储
 ├─ apps/node/            node:http 适配器与 CLI（--pstack 启用技能路由）
-├─ netlify/              Netlify Functions registry 适配器
+├─ netlify/              Netlify Functions：registry + pstack 适配器
 ├─ netlify.toml          Netlify 构建配置
 ├─ mcps/echo/            最小示例 MCP
 ├─ mcps/pstack-skills/   pstack 技能同步 client
@@ -175,20 +175,24 @@ npm install @mcp-market/echo@latest --no-audit --no-fund
 
 ### server：GitHub 缓存与刷新
 
-`@mcp-market/pstack-server` 是 private workspace 包，只被 `apps/node` 引用，
-不会进入 npx 安装包。它用 `unstorage` 缓存 GitHub 数据：
+`@mcp-market/pstack-server` 是 private workspace 包，只被服务端（`apps/node` 与
+Netlify 函数）引用，不会进入 npx 安装包。它用 `unstorage` 缓存 GitHub 数据：
 
 - 默认源：repo `cursor/plugins`、ref `main`、path `pstack/skills`、license `MIT`；
   可用 `PSTACK_REPO`、`PSTACK_REF`、`PSTACK_PATH` 覆盖。
 - 首次启动会从 GitHub 拉取 ref 指向的 commit 和源码 tarball；设置
   `GITHUB_TOKEN` 可避免匿名 API 限流。
-- 缓存目录默认 `.cache/pstack`，可用 `PSTACK_SERVER_CACHE_DIR` 或
-  `--pstack-cache` 覆盖。
-- 启动时总会 refresh 一次；设置 `PSTACK_REFRESH_INTERVAL_MS` 后按间隔刷新。
+- Node 长驻模式（`apps/node --pstack`）的缓存目录默认 `.cache/pstack`，可用
+  `PSTACK_SERVER_CACHE_DIR` 或 `--pstack-cache` 覆盖；Netlify 模式使用 Netlify
+  Blobs（store 默认 `pstack`）。
+- 启动时总会 refresh 一次；设置 `PSTACK_REFRESH_INTERVAL_MS` 后按间隔刷新。Netlify
+  上由每 15 分钟运行一次的定时函数负责刷新，先带 ETag 检查 commit，未变化时不下载
+  tarball。
 - 手动刷新：`POST /-/pstack/refresh`，设置 `PSTACK_REFRESH_SECRET` 后需要
   `Authorization: Bearer <secret>`；`?force=1` 会忽略 commit 未变化的快速路径。
 - 缓存 key 为 `refs/<ref>`、`commits/<commit>/manifest`、`blobs/<sha256>`；
-  blob 不可变，ref 指针最后写，refresh 锁 TTL 5 分钟，避免并发刷新读到半个 commit。
+  blob 不可变，ref 指针最后写。refresh 锁 TTL 默认 5 分钟；Netlify 上缩短为 30 秒，
+  并提供 `PSTACK_LOCK_TTL_MS`，避免被平台终止的刷新长期占锁。
 
 启动本地 registry 并同时启用 pstack 路由：
 
@@ -235,11 +239,11 @@ PSTACK_SERVER_URL=http://127.0.0.1:4321/ \
 - 函数 `registry` 提供完整的 npm registry 协议；tarball 由
   `scripts/build-netlify.ts` 复制到 `dist/netlify/@mcp-market/<id>/-/`，由 CDN
   直接返回（`_headers` 设 immutable），不经过函数。
+- 同一个函数按路径分发 pstack 路由（`/-/pstack/*`），数据存放在 Netlify Blobs；
+  另一个定时函数每 15 分钟从 GitHub 刷新缓存。因此 pstack 与 registry 同域部署，
+  不再需要独立的 Node 服务。
 - `registry-data/` 不进 git，因此每次部署只包含当次构建的版本，历史版本不会跨
-  部署保留。
-- Netlify 端**不包含 pstack server**。pstack 需要长驻进程与可持久化的缓存目录，
-  部署为独立的 Node 服务（`node dist/node.mjs --pstack`），再把 client 的
-  `PSTACK_SERVER_URL` 指向它；registry 与 pstack 可以是不同域名。
+  部署保留；Netlify Blobs 则跨部署持久化，技能缓存不需要每次重新预热。
 
 部署步骤、环境变量与已知限制见 [docs/netlify.md](docs/netlify.md)。部署后运行：
 
@@ -250,8 +254,7 @@ pnpm verify:deploy https://<site>.netlify.app
 ## 在 Peri 中使用
 
 pstack stdio MCP 配置在 Peri 的全局设置 `~/.peri/settings.json` 的 `mcpServers`
-里，不随仓库分发。registry 指向已部署的站点，`PSTACK_SERVER_URL` 指向独立运行的
-pstack server：
+里，不随仓库分发。registry 与 pstack 都指向已部署的站点：
 
 ```json
 {
@@ -268,17 +271,18 @@ pstack server：
         "npm_config_audit": "false",
         "npm_config_fund": "false",
         "npm_config_update_notifier": "false",
-        "PSTACK_SERVER_URL": "http://127.0.0.1:4321/"
+        "PSTACK_SERVER_URL": "https://mcp-market.netlify.app/"
       }
     }
   }
 }
 ```
 
-`env` 是 MCP 配置里的标准字段（小写）。`PSTACK_SERVER_URL` 必须可达；本仓库的
-`pnpm dev` 会在 `127.0.0.1:4321` 同时启动 registry 与 pstack server（首次会从
-GitHub 拉取技能）。如果 pstack 部署在别处，改这个地址即可。开发本仓库的包时，
-把 registry 换回 `http://127.0.0.1:4321/` 即可安装本地构建的版本。
+`env` 是 MCP 配置里的标准字段（小写）。`PSTACK_SERVER_URL` 必须可达；生产环境
+直接指向 `https://mcp-market.netlify.app/`，本地开发时才换成
+`http://127.0.0.1:4321/`（`pnpm dev` 会同时启动 registry 与 pstack server）。
+开发本仓库的包时，把 registry 也换回 `http://127.0.0.1:4321/` 即可安装本地构建的
+版本。
 
 > 改了配置后 Peri 仍显示旧版本？通常是 `~/.npm/_npx` 缓存或旧的 MCP 子进程被复用。
 > 清掉对应缓存、重启 server 即可；首次安装的机器不会遇到。

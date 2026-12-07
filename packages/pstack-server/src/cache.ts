@@ -14,6 +14,7 @@ interface RefreshLock {
 
 const DEFAULT_BASE = "pstack:v1";
 const LOCK_TTL_MS = 5 * 60_000;
+const BLOB_WRITE_CONCURRENCY = 24;
 
 function refKey(ref: string): string {
   return encodeURIComponent(ref);
@@ -39,10 +40,12 @@ function blobHex(digest: string): string {
 export class PstackCache {
   private readonly storage: Storage;
   private readonly base: string;
+  private readonly lockTtlMs: number;
 
-  constructor(storage: Storage, base = DEFAULT_BASE) {
+  constructor(storage: Storage, base = DEFAULT_BASE, lockTtlMs = LOCK_TTL_MS) {
     this.storage = storage;
     this.base = base;
+    this.lockTtlMs = lockTtlMs;
   }
 
   refKey(ref: string): string {
@@ -81,20 +84,56 @@ export class PstackCache {
     throw new Error(`cached blob ${digest} is not binary`);
   }
 
+  /**
+   * Content-addressed blobs are immutable, so a previous attempt that ran out
+   * of time has already stored most of them. One list call is much cheaper
+   * than re-uploading a few hundred files.
+   */
+  private async existingBlobKeys(): Promise<Set<string>> {
+    const prefix = `${this.base}:blobs:`;
+    try {
+      const keys = await this.storage.getKeys(prefix);
+      return new Set(
+        keys
+          .filter((key) => key.startsWith(prefix))
+          .map((key) => key.slice(prefix.length)),
+      );
+    } catch {
+      return new Set();
+    }
+  }
+
   async putSnapshot(
     manifest: SkillManifest,
     blobs: Map<string, Uint8Array>,
   ): Promise<void> {
-    for (const [digest, bytes] of blobs) {
-      await this.storage.setItemRaw(this.blobKey(digest), bytes);
-    }
+    // Netlify Blobs charges one round trip per key. Writing a few hundred
+    // files sequentially can exceed a function timeout, so fan out while
+    // keeping the manifest write strictly after every blob.
+    const existing = await this.existingBlobKeys();
+    const entries = [...blobs].filter(
+      ([digest]) => !existing.has(blobHex(digest)),
+    );
+    let next = 0;
+    const workers = Array.from(
+      { length: Math.min(BLOB_WRITE_CONCURRENCY, entries.length) },
+      async () => {
+        while (true) {
+          const index = next++;
+          if (index >= entries.length) return;
+          const [digest, bytes] = entries[index]!;
+          await this.storage.setItemRaw(this.blobKey(digest), bytes);
+        }
+      },
+    );
+    await Promise.all(workers);
     await this.storage.setItem(this.manifestKey(manifest.source.commit), manifest);
   }
 
   async acquireRefreshLock(owner: string): Promise<boolean> {
     const lock = await this.storage.getItem<RefreshLock>(`${this.base}:lock:refresh`);
     const now = Date.now();
-    if (lock && now - lock.startedAt < LOCK_TTL_MS) return false;
+    if (lock && now - lock.startedAt < this.lockTtlMs) return false;
     await this.storage.setItem(`${this.base}:lock:refresh`, {
       owner,
       startedAt: now,

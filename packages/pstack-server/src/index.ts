@@ -10,6 +10,12 @@ export interface PstackServerOptions {
   /** Ref name used for the cache pointer, e.g. `main`. */
   ref: string;
   cacheBase?: string;
+  /**
+   * How long a refresh lock is honored. Serverless platforms kill a refresh
+   * that exceeds the function timeout, so a shorter TTL lets the next request
+   * retry instead of waiting out the default five minutes.
+   */
+  lockTtlMs?: number;
   /** Optional periodic refresh. The initial refresh always runs on start(). */
   refreshIntervalMs?: number;
   /** Required for POST /-/pstack/refresh. */
@@ -72,7 +78,11 @@ function secretMatches(header: string | null, secret: string): boolean {
  * GitHub, archive, or unstorage code paths.
  */
 export function createPstackServer(options: PstackServerOptions): PstackServer {
-  const cache = new PstackCache(options.storage, options.cacheBase);
+  const cache = new PstackCache(
+    options.storage,
+    options.cacheBase,
+    options.lockTtlMs,
+  );
   const log =
     options.logger ??
     ((message: string, error?: unknown) => {

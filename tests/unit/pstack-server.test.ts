@@ -1,6 +1,7 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import {
   createPstackServer,
+  PstackCache,
   type PstackServer,
 } from "@mcp-market/pstack-server";
 import type { Storage } from "unstorage";
@@ -251,5 +252,28 @@ describe("pstack server", () => {
     expect(
       await storage.hasItem(`pstack:v1:commits:${"f".repeat(40)}:manifest`),
     ).toBe(false);
+  });
+
+  it("重试刷新时跳过已经写入的 blob", async () => {
+    const storage = createMemoryStorage();
+    const cache = new PstackCache(storage);
+    const { manifest, blobs } = buildTestManifest();
+    await cache.putSnapshot(manifest, blobs);
+
+    const write = vi.spyOn(storage, "setItemRaw");
+    await cache.putSnapshot(manifest, blobs);
+
+    expect(write).not.toHaveBeenCalled();
+  });
+
+  it("刷新锁 TTL 可配置，过期后允许新的 refresh 接管", async () => {
+    const storage = createMemoryStorage();
+    const cache = new PstackCache(storage, "pstack:v1", 1);
+
+    expect(await cache.acquireRefreshLock("first")).toBe(true);
+    expect(await cache.acquireRefreshLock("second")).toBe(false);
+
+    await new Promise((resolve) => setTimeout(resolve, 5));
+    expect(await cache.acquireRefreshLock("second")).toBe(true);
   });
 });

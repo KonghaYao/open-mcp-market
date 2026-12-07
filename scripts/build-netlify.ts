@@ -8,14 +8,23 @@ import {
   stat,
   writeFile,
 } from "node:fs/promises";
+import { isBuiltin } from "node:module";
 import { join, resolve } from "node:path";
 
 const rootDir = resolve(process.cwd());
 const registryDir = join(rootDir, "registry-data");
 const publishDir = join(rootDir, "dist", "netlify");
-const functionSource = join(rootDir, "netlify", "registry-function.ts");
 const functionDir = join(rootDir, "netlify", "functions");
-const functionOutput = join(functionDir, "registry.mjs");
+const functions = [
+  {
+    source: join(rootDir, "netlify", "server.ts"),
+    output: join(functionDir, "registry.mjs"),
+  },
+  {
+    source: join(rootDir, "netlify", "refresh-pstack.ts"),
+    output: join(functionDir, "refresh-pstack.mjs"),
+  },
+];
 
 async function requireDirectory(directory: string, label: string): Promise<void> {
   try {
@@ -42,35 +51,41 @@ if (packuments.length === 0) {
 }
 
 // Netlify's function bundler treats workspace packages as external and then
-// fails at runtime on their TypeScript entrypoints. Bundle the function here so
-// the deployed artifact only imports Node builtins.
+// fails at runtime on their TypeScript entrypoints. Bundle every function here
+// so the deployed artifacts only import Node builtins.
 await mkdir(functionDir, { recursive: true });
-await build({
-  entryPoints: [functionSource],
-  outfile: functionOutput,
-  bundle: true,
-  platform: "node",
-  format: "esm",
-  target: "node22",
-  sourcemap: false,
-  minify: false,
-  logLevel: "silent",
-});
+for (const entry of functions) {
+  await build({
+    entryPoints: [entry.source],
+    outfile: entry.output,
+    bundle: true,
+    platform: "node",
+    format: "esm",
+    target: "node22",
+    sourcemap: false,
+    minify: false,
+    logLevel: "silent",
+  });
 
-const bundle = await readFile(functionOutput, "utf8");
-const externalImports = new Set<string>();
-for (const match of bundle.matchAll(/\bfrom\s+"([^"]+)"/g)) {
-  const specifier = match[1]!;
-  if (!specifier.startsWith("node:") && !specifier.startsWith(".")) {
-    externalImports.add(specifier);
+  const bundle = await readFile(entry.output, "utf8");
+  const externalImports = new Set<string>();
+  for (const match of bundle.matchAll(/\bfrom\s+"([^"]+)"/g)) {
+    const specifier = match[1]!;
+    if (
+      !specifier.startsWith(".") &&
+      !specifier.startsWith("node:") &&
+      !isBuiltin(specifier)
+    ) {
+      externalImports.add(specifier);
+    }
   }
-}
-if (externalImports.size > 0) {
-  throw new Error(
-    `Netlify function bundle still has external imports: ${[
-      ...externalImports,
-    ].join(", ")}`,
-  );
+  if (externalImports.size > 0) {
+    throw new Error(
+      `${entry.output} still has external imports: ${[
+        ...externalImports,
+      ].join(", ")}`,
+    );
+  }
 }
 
 await rm(publishDir, { recursive: true, force: true });
@@ -106,4 +121,4 @@ console.log(
   `prepared Netlify publish directory ${publishDir} ` +
     `(${packuments.length} packuments, ${tarballCount} tarballs)`,
 );
-console.log(`bundled Netlify function ${functionOutput}`);
+console.log(`bundled Netlify functions ${functions.map((f) => f.output).join(", ")}`);

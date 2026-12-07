@@ -16,7 +16,7 @@
 | --- | --- | --- |
 | 构建面 | `scripts/build-registry.ts` → `packages/compiler` | 扫描源码、编译、打包、写假 registry |
 | 分发面 | `apps/node` 或 `netlify/functions` → `packages/registry` | 只读 npm registry HTTP 服务 |
-| 技能缓存面 | `packages/pstack-server`（`apps/node --pstack`） | 拉取 GitHub 技能、写 unstorage 缓存、提供 pstack 路由；只在长驻 Node 进程中启用，Netlify 函数不承载 |
+| 技能缓存面 | `packages/pstack-server`（`apps/node --pstack`，或 Netlify 函数 + Netlify Blobs） | 拉取 GitHub 技能、写 unstorage 缓存、提供 pstack 路由；长驻 Node 与 Netlify 定时/请求函数共用同一实现 |
 | 执行面 | `packages/shell` → `dist/mcp.mjs` | 安装后的 stdio MCP 进程 |
 
 构建面与分发面没有共享内存；唯一的交接物是 `registry-data/`。执行面与分发面也没有运行时 RPC；普通 MCP 下载完成后完全在本地运行。`pstack-skills` 是唯一例外：它通过 HTTP 与技能缓存面同步 manifest 和 blob，不直接访问 GitHub。
@@ -35,6 +35,9 @@ flowchart TB
     G --> H[registry handler]
     H --> I[node:http adapter]
     I --> P[pstack server]
+    N[Netlify function] --> H
+    N --> P
+    P --> S[(unstorage / Blobs)]
   end
   subgraph Run
     I --> J[npm/npx]

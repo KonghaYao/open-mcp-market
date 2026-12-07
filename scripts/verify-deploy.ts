@@ -1,25 +1,32 @@
+import { createHash } from "node:crypto";
 import { readdir, readFile } from "node:fs/promises";
 import { join } from "node:path";
 
 /**
- * Post-deploy smoke test for the Netlify registry.
+ * Post-deploy smoke test for the Netlify registry and pstack cache.
  *
  *   pnpm verify:deploy https://<site>.netlify.app [@scope/pkg ...]
  *
  * Checks both scoped packument spellings, the rewritten tarball URL, the
- * static tarball (content type, cache header, gzip magic) and HEAD support.
+ * static tarball (content type, cache header, gzip magic), and the pstack
+ * manifest/blob endpoints (warmup, ETag revalidation, digest).
  */
 
-const baseUrl = (process.argv[2] ?? "").replace(/\/+$/, "");
+const args = process.argv.slice(2);
+const baseArg = args.find((arg) => !arg.startsWith("--"));
+const baseUrl = (baseArg ?? "").replace(/\/+$/, "");
+const checkPstack = !args.includes("--no-pstack");
 if (!baseUrl) {
   console.error(
-    "usage: pnpm verify:deploy https://<site>.netlify.app [@scope/pkg ...]",
+    "usage: pnpm verify:deploy https://<site>.netlify.app [--no-pstack] [@scope/pkg ...]",
   );
   process.exit(2);
 }
 
 async function packageNames(): Promise<string[]> {
-  const fromArgs = process.argv.slice(3);
+  const fromArgs = args.filter(
+    (arg) => arg !== baseArg && !arg.startsWith("--"),
+  );
   if (fromArgs.length > 0) return fromArgs;
 
   try {
@@ -181,6 +188,142 @@ for (const name of names) {
     fail(`tarball body ${name}`, "does not start with the gzip magic bytes");
   } else {
     pass(`tarball body ${name}`, `${bytes.byteLength} bytes`);
+  }
+}
+
+async function fetchPstack(
+  url: string,
+  init: RequestInit = {},
+): Promise<Response | undefined> {
+  for (let attempt = 0; attempt < 20; attempt += 1) {
+    try {
+      const response = await fetch(url, {
+        ...init,
+        signal: AbortSignal.timeout(90_000),
+      });
+      if (
+        response.status !== 502 &&
+        response.status !== 503 &&
+        response.status !== 504
+      ) {
+        return response;
+      }
+      if (attempt === 19) return response;
+    } catch (error) {
+      if (attempt === 19) {
+        fail(
+          "pstack manifest",
+          error instanceof Error ? error.message : String(error),
+        );
+        return undefined;
+      }
+    }
+    await new Promise((resolve) => setTimeout(resolve, 3_000));
+  }
+  return undefined;
+}
+
+interface DeployManifest {
+  source?: { commit?: string; repo?: string; path?: string };
+  skills?: Array<{
+    name?: string;
+    files?: Array<{
+      path?: string;
+      uri?: string;
+      size?: number;
+      digest?: string;
+      kind?: string;
+    }>;
+  }>;
+}
+
+if (checkPstack) {
+  console.log("\npstack:");
+  const manifestResponse = await fetchPstack(`${baseUrl}/-/pstack/manifest`);
+  if (manifestResponse) {
+    if (!manifestResponse.ok) {
+      fail("pstack manifest", `HTTP ${manifestResponse.status}`);
+    } else {
+      const manifest = (await manifestResponse.json()) as DeployManifest;
+      const commit = manifest.source?.commit ?? "";
+      const skills = manifest.skills ?? [];
+      if (skills.length === 0) {
+        fail("pstack manifest", "no skills");
+      } else {
+        pass(
+          "pstack manifest",
+          `${skills.length} skills, commit ${commit.slice(0, 7)}`,
+        );
+      }
+
+      const etag = manifestResponse.headers.get("etag");
+      if (!etag) {
+        fail("pstack etag", "missing");
+      } else {
+        const conditional = await fetch(`${baseUrl}/-/pstack/manifest`, {
+          headers: { "if-none-match": etag },
+          signal: AbortSignal.timeout(30_000),
+        });
+        if (conditional.status === 304) {
+          pass("pstack conditional", "304");
+        } else {
+          fail("pstack conditional", `HTTP ${conditional.status}`);
+        }
+      }
+
+      const file = skills[0]?.files?.find((entry) => entry.path === "SKILL.md") ??
+        skills[0]?.files?.[0];
+      if (!file?.digest?.startsWith("sha256:") || typeof file.size !== "number") {
+        fail("pstack blob", "first skill has no valid SKILL.md digest");
+      } else {
+        const blobUrl = `${baseUrl}/-/pstack/blobs/${file.digest.slice("sha256:".length)}`;
+        const blobResponse = await fetch(blobUrl, {
+          signal: AbortSignal.timeout(60_000),
+        }).catch((error: unknown) => {
+          fail(
+            "pstack blob",
+            error instanceof Error ? error.message : String(error),
+          );
+          return undefined;
+        });
+        if (blobResponse) {
+          if (!blobResponse.ok) {
+            fail("pstack blob", `HTTP ${blobResponse.status}`);
+          } else {
+            const bytes = Buffer.from(await blobResponse.arrayBuffer());
+            const type = blobResponse.headers.get("content-type") ?? "";
+            const hex = createHash("sha256").update(bytes).digest("hex");
+            if (bytes.byteLength !== file.size) {
+              fail(
+                "pstack blob size",
+                `${bytes.byteLength} !== ${file.size}`,
+              );
+            } else if (`sha256:${hex}` !== file.digest) {
+              fail("pstack blob digest", "sha256 mismatch");
+            } else if (!type.includes("application/octet-stream")) {
+              fail("pstack blob content-type", type || "(missing)");
+            } else {
+              pass(
+                "pstack blob",
+                `${skills[0]?.name}/${file.path} ${bytes.byteLength} bytes`,
+              );
+            }
+          }
+        }
+      }
+    }
+  }
+
+  const health = await fetch(`${baseUrl}/-/pstack/health`, {
+    signal: AbortSignal.timeout(30_000),
+  }).catch(() => undefined);
+  if (!health) {
+    fail("pstack health", "request failed");
+  } else if (!health.ok) {
+    fail("pstack health", `HTTP ${health.status}`);
+  } else {
+    const body = (await health.json()) as { skills?: number; files?: number };
+    pass("pstack health", `${body.skills ?? "?"} skills, ${body.files ?? "?"} files`);
   }
 }
 
