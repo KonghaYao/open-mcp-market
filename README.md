@@ -186,8 +186,8 @@ Netlify 函数）引用，不会进入 npx 安装包。它用 `unstorage` 缓存
   `PSTACK_SERVER_CACHE_DIR` 或 `--pstack-cache` 覆盖；Netlify 模式使用 Netlify
   Blobs（store 默认 `pstack`）。
 - 启动时总会 refresh 一次；设置 `PSTACK_REFRESH_INTERVAL_MS` 后按间隔刷新。Netlify
-  上由每 15 分钟运行一次的定时函数负责刷新，先带 ETag 检查 commit，未变化时不下载
-  tarball。
+  上由每天 UTC 00:00 运行一次的定时函数负责刷新，先带 ETag 检查 commit，未变化时
+  不下载 tarball。
 - 手动刷新：`POST /-/pstack/refresh`，设置 `PSTACK_REFRESH_SECRET` 后需要
   `Authorization: Bearer <secret>`；`?force=1` 会忽略 commit 未变化的快速路径。
 - 缓存 key 为 `refs/<ref>`、`commits/<commit>/manifest`、`blobs/<sha256>`；
@@ -240,7 +240,7 @@ PSTACK_SERVER_URL=http://127.0.0.1:4321/ \
   `scripts/build-netlify.ts` 复制到 `dist/netlify/@mcp-market/<id>/-/`，由 CDN
   直接返回（`_headers` 设 immutable），不经过函数。
 - 同一个函数按路径分发 pstack 路由（`/-/pstack/*`），数据存放在 Netlify Blobs；
-  另一个定时函数每 15 分钟从 GitHub 刷新缓存。因此 pstack 与 registry 同域部署，
+  另一个定时函数每天 UTC 00:00 从 GitHub 刷新缓存。因此 pstack 与 registry 同域部署，
   不再需要独立的 Node 服务。
 - `registry-data/` 不进 git，因此每次部署只包含当次构建的版本，历史版本不会跨
   部署保留；Netlify Blobs 则跨部署持久化，技能缓存不需要每次重新预热。
