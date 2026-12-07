@@ -7,6 +7,8 @@
     ".": "./src/main.ts"
   },
   "dependencies": {
-    "@mcp-market/registry": "workspace:*"
+    "@mcp-market/pstack-server": "workspace:*",
+    "@mcp-market/registry": "workspace:*",
+    "unstorage": "^1.17.6"
   }
 }

@@ -1,4 +1,16 @@
 import type { z } from "zod";
+import type { SkillSource } from "./skills.js";
+
+export type {
+  SkillEntry,
+  SkillFileContent,
+  SkillManifest,
+  SkillManifestFile,
+  SkillManifestSkill,
+  SkillManifestSource,
+  SkillResourceRef,
+  SkillSource,
+} from "./skills.js";
 
 /** A content block returned by a tool handler. Kept structurally compatible with the MCP SDK. */
 export interface ToolContent {
@@ -50,52 +62,6 @@ export interface ResourceDefinition {
   readonly description?: string;
   readonly uri?: string;
   readonly handler?: (...args: unknown[]) => unknown;
-}
-
-/** One file of a skill, as published by the MCP Skills extension (SEP-2640). */
-export interface SkillResourceRef {
-  uri: string;
-  /** SHA-256 of the file's raw bytes, as `sha256:<hex>`. */
-  digest: string;
-  /** Length of the file's raw bytes. */
-  size: number;
-  [key: string]: unknown;
-}
-
-/** A `skills/list` / `skills/get` entry. */
-export interface SkillEntry {
-  /** Resource URI of the skill's `SKILL.md`; its parent segment must equal `frontmatter.name`. */
-  uri: string;
-  /** The `SKILL.md` frontmatter, verbatim. */
-  frontmatter: Record<string, unknown> & {
-    name: string;
-    description: string;
-  };
-  /** Every file of the skill, or `"dynamic"`. */
-  resources: SkillResourceRef[] | "dynamic";
-  [key: string]: unknown;
-}
-
-/** Content of one skill file. */
-export type SkillFileContent =
-  | { text: string; mimeType?: string }
-  | { bytes: Uint8Array; mimeType?: string };
-
-/**
- * Authoring surface for the official MCP Skills extension (SEP-2640). The
- * shell adapts it into the extension's `SkillSource`; this interface only
- * describes what an MCP author must provide.
- */
-export interface SkillSource {
-  list(
-    params: { cursor?: string },
-    context: ToolContext,
-  ): Promise<{ skills: SkillEntry[]; nextCursor?: string }>;
-  get(uri: string, context: ToolContext): Promise<SkillEntry | undefined>;
-  read(
-    uri: string,
-    context: ToolContext,
-  ): Promise<SkillFileContent | undefined>;
 }
 
 export interface McpDefinition {

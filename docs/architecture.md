@@ -10,15 +10,16 @@
 
 ## 1. 运行单元
 
-平台有三个互不依赖的运行面：
+平台有四个运行面：
 
 | 运行面 | 入口 | 职责 |
 | --- | --- | --- |
 | 构建面 | `scripts/build-registry.ts` → `packages/compiler` | 扫描源码、编译、打包、写假 registry |
-| 分发面 | `apps/node` → `packages/registry` | 只读 npm registry HTTP 服务 |
+| 分发面 | `apps/node` 或 `netlify/functions` → `packages/registry` | 只读 npm registry HTTP 服务 |
+| 技能缓存面 | `packages/pstack-server`（`apps/node --pstack`） | 拉取 GitHub 技能、写 unstorage 缓存、提供 pstack 路由；只在长驻 Node 进程中启用，Netlify 函数不承载 |
 | 执行面 | `packages/shell` → `dist/mcp.mjs` | 安装后的 stdio MCP 进程 |
 
-构建面与分发面没有共享内存；唯一的交接物是 `registry-data/`。执行面与分发面也没有运行时 RPC；包下载完成后，MCP 完全在本地运行。
+构建面与分发面没有共享内存；唯一的交接物是 `registry-data/`。执行面与分发面也没有运行时 RPC；普通 MCP 下载完成后完全在本地运行。`pstack-skills` 是唯一例外：它通过 HTTP 与技能缓存面同步 manifest 和 blob，不直接访问 GitHub。
 
 ```mermaid
 flowchart TB
@@ -33,20 +34,33 @@ flowchart TB
   subgraph Serve
     G --> H[registry handler]
     H --> I[node:http adapter]
+    I --> P[pstack server]
   end
   subgraph Run
     I --> J[npm/npx]
     J --> K[dist/shell.mjs]
     K --> L[dist/mcp.mjs]
+    L -.->|HTTP 同步| P
   end
 ```
 
 ## 2. SDK
 
-`packages/sdk` 只做两件事：
+`packages/sdk` 做三件事：
 
 1. 提供 `defineMcp()` / `defineTool()` 的类型和轻量运行时校验。
-2. 定义编译产物 `manifest.json` 的公共类型。
+2. 定义编译产物 `manifest.json` 与技能 wire format 的公共类型。
+3. 提供 `./skills` 的 manifest 校验和 `./client` 的远程同步层；两者都只依赖 Web 标准 API。
+
+`src/skills.ts` 定义 `SkillManifest`、`SkillManifestSkill`、`SkillManifestFile` 与 `assertSkillManifest()`。校验在写入任何本地缓存之前完成：检查 schemaVersion、source 字段、`frontmatter.name === name`、`frontmatter.description === description`、文件 digest 形状，以及每个技能必须包含 text 的 `SKILL.md`。
+
+`src/client.ts` 的 `createRemoteSkillSource({ baseUrl, cache, fetch?, revalidateMs? })` 只负责：
+
+- 请求 `/-/pstack/manifest`，有缓存时带 `If-None-Match`，304 直接复用；
+- 按 digest 请求 `/-/pstack/blobs/<hex>`，写入前校验 size 与 sha256；
+- 网络错误或非 2xx 时，有合法缓存就回退。
+
+它不包含 GitHub、tar、YAML 或 unstorage 代码，因此可以安全进入 npx bundle。
 
 `defineMcp` 检查：
 
@@ -153,16 +167,96 @@ handler 抛错时：
 
 `requiredEnv` 只存名字。shell 永远不打印环境变量值。
 
-## 5. 内置 MCP：pstack-skills
+## 5. pstack：server 缓存 + client 同步
 
-`mcps/pstack-skills` 是一个纯本地 MCP，不访问 GitHub，也不依赖运行时 RPC。
+pstack 不再 vendor 快照，也不再随包发布 `skills.json`。数据流拆成两个包：
 
-- 源数据：`cursor/plugins` 的 `pstack/skills`，固定在 `ab87fbc2134ca71833bfb23e44ac4cb398960053`（MIT）。
-- `scripts/vendor-pstack-skills.ts` 下载该 commit 的 tarball，解析每个 `SKILL.md` 的 YAML frontmatter，校验目录名与 `frontmatter.name` 一致、`description` 非空。
-- 605 个文件全部按 UTF-8 文本识别并计算 `sha256:<hex>`；文本写 `text`，二进制（当前为 0 个）写 base64 `blob`。扩展名映射只决定 MIME，不再把 `.out/.mmd/.tla/.cfg/.lean` 等误判成 `application/octet-stream`。
-- 生成 `mcps/pstack-skills/src/assets/skills.json`（schemaVersion 1，含 `source` 与 `skills[].files[]`），构建时复制为 `dist/assets/skills.json`，随 tarball 发布。上游 `LICENSE` 一并放入包根，`package.json` 保留 `license: MIT`。
-- `src/index.ts` 在模块加载时同步读取并校验快照；快照损坏会让构建期 import 直接失败，而不是带着部分数据上线。
-- 技能：skills-only，不注册任何工具；60 个技能通过官方 Skills 扩展（SEP-2640）发布，资源 URI 为 `skill://<name>/<encoded path>`。
+| 包 | 可见性 | 职责 |
+| --- | --- | --- |
+| `@mcp-market/pstack-server` | private workspace | 访问 GitHub、解析技能、写 unstorage 缓存、提供 HTTP 路由 |
+| `@mcp-market/pstack-skills` | npx 包 | 只读取 manifest/blob、维护本地内容寻址缓存、经官方 Skills 扩展发布 |
+
+### server
+
+默认源为 repo `cursor/plugins`、ref `main`、path `pstack/skills`、license `MIT`。`createGitHubSkillUpstream()` 用 GitHub commits API 解析 ref（带 ETag，304 直接复用），再用 codeload tarball 拉取该 commit；`buildSnapshotFromArchive()` 只解包 `pstack/skills` 子树，解析每个 `SKILL.md` 的 YAML frontmatter，校验目录名与 `frontmatter.name` 一致、`description` 非空，并按 UTF-8 合法性区分 text/binary、计算 `sha256:<hex>` 与 size。
+
+缓存 key 布局（`<base>` 默认 `pstack:v1`）：
+
+```text
+<base>:refs:<encodeURIComponent(ref)>   -> { commit, etag?, checkedAt }
+<base>:commits:<commit>:manifest        -> SkillManifest
+<base>:blobs:<sha256-hex>               -> raw bytes
+<base>:lock:refresh                     -> { owner, startedAt }（TTL 5 分钟）
+```
+
+不可变数据先写：blob → manifest → ref 指针最后写。因此任何时刻读到 ref 都能解析到完整 manifest。refresh 开始时尝试获取锁；锁被占用时返回 `skipped: "locked"`，不访问 upstream。刷新结果：
+
+- `skipped: "locked"`：其他进程正在刷新；
+- `skipped: "not-modified"`：upstream 对 ref 请求返回 304，commit 不变；
+- `skipped: "up-to-date"`：commit 未变且 manifest 已缓存（`force` 可跳过）；
+- `changed: true`：下载并写入新 commit。
+
+```mermaid
+sequenceDiagram
+  participant T as start/interval/HTTP
+  participant S as pstack server
+  participant U as GitHub
+  participant K as unstorage
+  T->>S: refresh()
+  S->>K: acquire lock (TTL 5m)
+  alt lock held
+    S-->>T: skipped locked
+  else lock acquired
+    S->>K: read ref pointer
+    S->>U: resolveRef(ref, previous etag)
+    alt 304
+      U-->>S: notModified
+      S->>K: update ref checkedAt
+      S-->>T: skipped not-modified
+    else commit unchanged and manifest exists
+      S->>K: update ref checkedAt
+      S-->>T: skipped up-to-date
+    else new commit
+      S->>U: buildSnapshot(commit)
+      U-->>S: manifest + blobs
+      S->>K: write blobs, manifest, then ref
+      S-->>T: changed true
+    end
+    S->>K: release lock
+  end
+```
+
+HTTP 路由（挂在 `apps/node` 同一端口，`--pstack` 时启用）：
+
+| 方法 | 路径 | 说明 |
+| --- | --- | --- |
+| GET/HEAD | `/-/pstack/manifest` | `ETag` 为 `"<commit>"`，`cache-control: no-cache`；冷启动 503 + `retry-after` |
+| GET/HEAD | `/-/pstack/blobs/<64hex>` | 不可变 blob，`application/octet-stream`，`max-age=31536000, immutable` |
+| POST | `/-/pstack/refresh` | 需要 `Authorization: Bearer <PSTACK_REFRESH_SECRET>`；未配置 secret 时 403；`?force=1` 强制重建 |
+| GET/HEAD | `/-/pstack/health` | 返回 commit、checkedAt、技能/文件数；冷启动 503 |
+
+`refreshIntervalMs` / `PSTACK_REFRESH_INTERVAL_MS` 大于 0 时按间隔刷新；`start()` 总会先跑一次初始 refresh，`ready()` 可供测试等待。
+
+### client
+
+`mcps/pstack-skills` 的 `src/index.ts` 只构造 `createRemoteSkillSource()`，`src/cache.ts` 实现文件缓存：
+
+```text
+<PSTACK_CACHE_DIR>/v1/manifest.json       -> { etag, manifest }
+<PSTACK_CACHE_DIR>/v1/blobs/<sha256-hex>  -> raw bytes
+```
+
+缓存目录优先级：`PSTACK_CACHE_DIR` → `XDG_CACHE_HOME/mcp-market/pstack-skills` → `~/.cache/mcp-market/pstack-skills`。manifest 写入与 blob 写入都走临时文件 + rename，避免并发 MCP 进程读到半截文件；blob 读取时再次校验 sha256，损坏文件会被删除并重新下载。
+
+client 侧行为：
+
+- `revalidateMs` 默认 0：每次操作都发条件请求，304 时复用缓存；设为正数可在该时间窗口内跳过请求；
+- manifest 304 复用缓存；网络异常/非 2xx 且缓存合法时回退；
+- blob 命中本地 digest 后不再请求；下载后校验 size 和 sha256，失败不写缓存；
+- `PSTACK_SERVER_URL` 是必需环境变量，缺少时 shell 退出；
+- 不包含 server-only 代码，包内只有 `dist/shell.mjs`、`dist/mcp.mjs`、`dist/manifest.json` 与上游 `LICENSE`。
+
+上游 MIT `LICENSE` 仍随包发布，生成包的 `package.json` 保留 `license: MIT`。
 
 ## 6. 假 registry
 
@@ -224,6 +318,7 @@ packument 响应头：`application/json; charset=utf-8`、`Cache-Control: no-cac
 `apps/node/src/main.ts`：
 
 - `node:http` 监听；CLI 参数 `--port`、`--host`、`--data`。
+- 传 `--pstack` 时在同一个端口挂载 `/-/pstack/*`，并启动 pstack server 的初始/周期 refresh；未传时完全不创建 pstack server。
 - 默认端口 4321，默认 host `127.0.0.1`，默认数据目录 `./registry-data`。
 - 用 `Host` 头构造 Web `Request` URL。
 - POST body 最多 1 MB；超过返回 413。
@@ -240,14 +335,17 @@ packument 响应头：`application/json; charset=utf-8`、`Cache-Control: no-cac
 - unit compiler：版本、manifest、bin、integrity/shasum、tarball 字节、重复构建、目录名与定义名不一致时拒绝。
 - unit registry：GET/HEAD、编码、404/405、audit、origin 重写、路径穿越。
 - unit shell：官方 client 连接编译后的 `shell.mjs`，完成 initialize/list/call；缺失 env、manifest 与定义不一致时退出。
-- unit pstack-skills：编译产物不暴露工具，经官方 `SkillsClient` 列出 60 个技能、读取正文并校验 262,944 B 文本资源的 size/digest。
-- e2e：真实 `npx` + 真实 `npm install`；第二次在 registry 关闭后运行已安装 bin。
+- unit pstack-skills：用假 upstream + memory storage 启动真实 pstack server，构建并运行编译后的 npx 包；验证 2 个技能、文本/二进制读取、`If-None-Match` → 304、本地 manifest/blob 落盘和 MIT license。
+- unit pstack-server：冷启动 503、refresh 成功/notModified/up-to-date/force/locked、ETag 与条件请求、HEAD、blob、Bearer 鉴权、缓存 key 布局、commit 不一致保护。
+- unit sdk-client：首次 200、`revalidateMs=0` 二次 304、长 TTL 不请求、网络回退、非法 manifest 不落盘、blob size/digest 校验、缓存命中不请求、baseUrl 去尾斜杠。
+- unit package purity：client bundle 不含 GitHub/unstorage/pstack-server 标记，tarball 不含 `node_modules` 或 server 源码。
+- e2e：真实 `npx` + 真实 `npm install`；pstack 子进程通过 HTTP 从本地 pstack server 同步技能，第二次在 registry 关闭后运行已安装 bin。
 
 E2E 不读取全局 npm 配置：临时 `.npmrc`、临时 cache、临时 userconfig，scope 指向 `127.0.0.1:<port>`。
 
 ## 9. 阶段边界
 
-已实现：core 链路、echo、pstack-skills 迁移、真实 npm/npx E2E。
+已实现：core 链路、echo、pstack server/client 拆分、真实 npm/npx E2E。
 
 未实现：
 

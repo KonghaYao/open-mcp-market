@@ -17,6 +17,7 @@
   "include": [
     "packages/**/*.ts",
     "apps/**/*.ts",
+    "netlify/**/*.ts",
     "mcps/**/*.ts",
     "scripts/**/*.ts",
     "tests/**/*.ts",

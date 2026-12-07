@@ -9,6 +9,11 @@ import { SkillsClient } from "@modelcontextprotocol/client/ext/skills";
 import { buildRegistry } from "@mcp-market/compiler";
 import { startServer, type RunningServer } from "@mcp-market/node";
 import {
+  DEMO_SKILL_MARKDOWN,
+  DEMO_SKILL_URI,
+  createFakeSkillUpstream,
+} from "../helpers/pstack.js";
+import {
   cleanup,
   makeTempDir,
   repoRoot,
@@ -64,6 +69,11 @@ beforeAll(async () => {
     port: 0,
     host: "127.0.0.1",
     data: join(repoRoot, "registry-data"),
+    pstack: {
+      upstream: createFakeSkillUpstream(),
+      waitForReady: true,
+      cacheDir: join(tempRoot, "pstack-server-cache"),
+    },
   });
   registryUrl = `http://127.0.0.1:${server.port}/`;
 
@@ -116,7 +126,12 @@ describe("real npm/npx end-to-end", () => {
       command: "npx",
       args: ["-y", "@mcp-market/pstack-skills@latest"],
       cwd: tempRoot,
-      env: npmEnv,
+      env: {
+        ...npmEnv,
+        PSTACK_SERVER_URL: `http://127.0.0.1:${server.port}/`,
+        PSTACK_CACHE_DIR: join(tempRoot, "pstack-client-cache"),
+        PSTACK_REVALIDATE_MS: "0",
+      },
       stderr: "pipe",
     });
     const stderr: string[] = [];
@@ -131,13 +146,16 @@ describe("real npm/npx end-to-end", () => {
       const skills = new SkillsClient(client);
       const listing = await skills.list();
       expect(listing.invalid).toEqual([]);
-      expect(listing.skills).toHaveLength(60);
+      expect(listing.skills.map((skill) => skill.uri).sort()).toEqual([
+        `${DEMO_SKILL_URI}/SKILL.md`,
+        "skill://other/SKILL.md",
+      ]);
 
-      const { skill } = await skills.get("skill://how/SKILL.md");
+      const { skill } = await skills.get(`${DEMO_SKILL_URI}/SKILL.md`);
       const main = await skills.read(skill);
       expect(main.verified).toBe(true);
       expect(main.mimeType).toBe("text/markdown");
-      expect(main.text).toContain("---\nname: how");
+      expect(main.text).toBe(DEMO_SKILL_MARKDOWN);
     } catch (error) {
       throw new Error(
         `pstack npx failed: ${error instanceof Error ? error.message : String(error)}\nstderr:\n${stderr.join("")}`,

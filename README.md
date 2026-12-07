@@ -45,16 +45,23 @@ sequenceDiagram
 ```text
 mcp-market/
 ├─ packages/
-│  ├─ sdk/        defineMcp / defineTool 与 manifest 类型
-│  ├─ compiler/   扫描、esbuild、npm pack、写 registry-data
-│  ├─ shell/      预打包的 stdio 服务壳
-│  └─ registry/   Web 标准 npm registry handler + 文件存储
-├─ apps/node/     node:http 适配器与 CLI
-├─ mcps/echo/     最小示例 MCP
-├─ mcps/pstack-skills/ pstack 技能 MCP（内置快照）
-├─ scripts/       build-registry / build-node / vendor-pstack-skills
-├─ tests/         unit + real npm/npx e2e
-├─ registry-data/ 构建产物（gitignore）
+│  ├─ sdk/
+│  │  ├─ src/index.ts    defineMcp / defineTool 与 manifest 类型
+│  │  ├─ src/skills.ts   SkillManifest 类型与校验
+│  │  └─ src/client.ts   远程 SkillSource（ETag 协商 + blob 缓存）
+│  ├─ pstack-server/     GitHub 技能缓存服务（unstorage，private）
+│  ├─ compiler/          扫描、esbuild、npm pack、写 registry-data
+│  ├─ shell/             预打包的 stdio 服务壳
+│  └─ registry/          Web 标准 npm registry handler + 文件存储
+├─ apps/node/            node:http 适配器与 CLI（--pstack 启用技能路由）
+├─ netlify/              Netlify Functions registry 适配器
+├─ netlify.toml          Netlify 构建配置
+├─ mcps/echo/            最小示例 MCP
+├─ mcps/pstack-skills/   pstack 技能同步 client
+│  └─ src/cache.ts       内容寻址的本地 blob 缓存
+├─ scripts/              build-registry.ts / build-node.ts / build-netlify.ts
+├─ tests/                unit + real npm/npx e2e
+├─ registry-data/        构建产物（gitignore）
 └─ docs/
 ```
 
@@ -77,6 +84,7 @@ pnpm build:registry          # 构建全部 mcps/*，写入 registry-data/
 pnpm build:registry --filter echo
 pnpm build:node              # 打包 apps/node -> dist/node.mjs
 pnpm build                   # 上述两者
+pnpm build:netlify           # 构建 registry 并整理 Netlify 发布目录
 ```
 
 每个 MCP 产出一个包：
@@ -157,52 +165,97 @@ npm install @mcp-market/echo@latest --no-audit --no-fund
 
 ## 内置 MCP：pstack-skills
 
-`@mcp-market/pstack-skills` 把 pstack Agent Skills（MIT，Lauren Tan，源自
-[`cursor/plugins`](https://github.com/cursor/plugins)）打包成一个 **skills-only** MCP：
-不暴露任何工具，60 个技能全部通过官方 **MCP Skills 扩展**（SEP-2640，
-`io.modelcontextprotocol/skills`）发布。`skills/list`、`skills/get` 和 `skill://`
-资源读取由 `@modelcontextprotocol/server/ext/skills` 提供。实现了该扩展的客户端
-（如 Peri）会直接看到 60 个技能。这是官方扩展，不是自定义 RPC。
+`@mcp-market/pstack-skills` 是一个 **skills-only** MCP，本身不携带技能快照，而是
+从 pstack server 同步 Agent Skills（MIT，Lauren Tan，源自
+[`cursor/plugins`](https://github.com/cursor/plugins)）。它不暴露任何工具，技能通过
+官方 **MCP Skills 扩展**（SEP-2640，`io.modelcontextprotocol/skills`）发布；
+`skills/list`、`skills/get` 和 `skill://` 资源读取由
+`@modelcontextprotocol/server/ext/skills` 提供。实现了该扩展的客户端（如 Peri）
+会直接看到服务端当前同步的技能列表。
+
+### server：GitHub 缓存与刷新
+
+`@mcp-market/pstack-server` 是 private workspace 包，只被 `apps/node` 引用，
+不会进入 npx 安装包。它用 `unstorage` 缓存 GitHub 数据：
+
+- 默认源：repo `cursor/plugins`、ref `main`、path `pstack/skills`、license `MIT`；
+  可用 `PSTACK_REPO`、`PSTACK_REF`、`PSTACK_PATH` 覆盖。
+- 首次启动会从 GitHub 拉取 ref 指向的 commit 和源码 tarball；设置
+  `GITHUB_TOKEN` 可避免匿名 API 限流。
+- 缓存目录默认 `.cache/pstack`，可用 `PSTACK_SERVER_CACHE_DIR` 或
+  `--pstack-cache` 覆盖。
+- 启动时总会 refresh 一次；设置 `PSTACK_REFRESH_INTERVAL_MS` 后按间隔刷新。
+- 手动刷新：`POST /-/pstack/refresh`，设置 `PSTACK_REFRESH_SECRET` 后需要
+  `Authorization: Bearer <secret>`；`?force=1` 会忽略 commit 未变化的快速路径。
+- 缓存 key 为 `refs/<ref>`、`commits/<commit>/manifest`、`blobs/<sha256>`；
+  blob 不可变，ref 指针最后写，refresh 锁 TTL 5 分钟，避免并发刷新读到半个 commit。
+
+启动本地 registry 并同时启用 pstack 路由：
 
 ```bash
-npx -y @mcp-market/pstack-skills@latest
+pnpm dev          # = build:registry + tsx watch apps/node/src/main.ts --pstack
 ```
 
-技能快照固定在 `cursor/plugins` 的某个 commit，以 `dist/assets/skills.json`
-随包发布，运行时不访问 GitHub，构建也不联网。605 个文件在生成快照时按 UTF-8
-分类，`.out`、`.mmd`、`.tla`、`.cfg`、`.lean` 等文本资源不会退化成
-`application/octet-stream`。包内携带上游 MIT `LICENSE`，生成的
-`package.json` 标记 `license: MIT`。
-
-刷新快照并重建：
+`pnpm start` 仍然只启动 registry；需要 pstack 时显式传 `--pstack`：
 
 ```bash
-pnpm vendor:pstack
-pnpm build:registry --filter pstack-skills
+pnpm build
+node dist/node.mjs --pstack
+```
+
+### client：本地缓存与协商
+
+`mcps/pstack-skills` 只依赖 `@mcp-market/sdk` 的 `./client`：
+
+- 必须设置 `PSTACK_SERVER_URL`，否则 shell 在启动时报告缺少必需环境变量。
+- 每次技能操作都会向 server 发 `If-None-Match`（默认 `PSTACK_REVALIDATE_MS=0`），
+  收到 304 时直接复用本地 manifest。设为正数可在该时间窗口内跳过请求，用新鲜度
+  换较少的往返。
+- 文件按 `sha256:<hex>` 内容寻址，写入前校验 size 与 digest；命中本地 blob 后
+  不再下载。缓存目录优先级为 `PSTACK_CACHE_DIR` → `XDG_CACHE_HOME` →
+  `~/.cache/mcp-market/pstack-skills`。
+
+```bash
+# registry 与 pstack server 已由 pnpm dev 启动
+PSTACK_SERVER_URL=http://127.0.0.1:4321/ \
+  npx -y --@mcp-market:registry=http://127.0.0.1:4321/ @mcp-market/pstack-skills@latest
+```
+
+仓库不再 vendor 技能快照：没有 `scripts/vendor-pstack-skills.ts`，也没有
+`dist/assets/skills.json`。包内仍携带上游 MIT `LICENSE`，生成的 `package.json`
+标记 `license: MIT`。server 代码在独立的 private 包中，esbuild 只会打包 client
+实际 import 的 `@mcp-market/sdk` 子模块，因此不会把 GitHub / tar / unstorage
+代码带进 npx bundle。
+
+## Netlify 部署
+
+`netlify.toml` 使用 `pnpm build:netlify`，发布目录 `dist/netlify`，函数目录
+`netlify/functions`：
+
+- 函数 `registry` 提供完整的 npm registry 协议；tarball 由
+  `scripts/build-netlify.ts` 复制到 `dist/netlify/@mcp-market/<id>/-/`，由 CDN
+  直接返回（`_headers` 设 immutable），不经过函数。
+- `registry-data/` 不进 git，因此每次部署只包含当次构建的版本，历史版本不会跨
+  部署保留。
+- Netlify 端**不包含 pstack server**。pstack 需要长驻进程与可持久化的缓存目录，
+  部署为独立的 Node 服务（`node dist/node.mjs --pstack`），再把 client 的
+  `PSTACK_SERVER_URL` 指向它；registry 与 pstack 可以是不同域名。
+
+部署步骤、环境变量与已知限制见 [docs/netlify.md](docs/netlify.md)。部署后运行：
+
+```bash
+pnpm verify:deploy https://<site>.netlify.app
 ```
 
 ## 在 Peri 中使用
 
-仓库根目录的 `.mcp.json` 已声明两个 stdio MCP，客户端会通过 `npx` 按需启动。
-registry 地址通过 `npx` 的 scoped CLI flag 传入，不写 `env`、也不依赖项目或用户级 npm 配置：
+仓库根目录的 `.mcp.json` 声明了 pstack stdio MCP，客户端会通过 `npx` 按需启动。
+registry 地址通过 `npx` 的 scoped CLI flag 传入；`env` 只放 npm 静默开关和
+`PSTACK_SERVER_URL`：
 
 ```json
 {
   "mcpServers": {
-    "mcp-market-echo": {
-      "type": "stdio",
-      "command": "npx",
-      "args": [
-        "-y",
-        "--@mcp-market:registry=http://127.0.0.1:4321/",
-        "@mcp-market/echo@latest"
-      ],
-      "env": {
-        "npm_config_audit": "false",
-        "npm_config_fund": "false",
-        "npm_config_update_notifier": "false"
-      }
-    },
     "pstack": {
       "type": "stdio",
       "command": "npx",
@@ -214,24 +267,26 @@ registry 地址通过 `npx` 的 scoped CLI flag 传入，不写 `env`、也不�
       "env": {
         "npm_config_audit": "false",
         "npm_config_fund": "false",
-        "npm_config_update_notifier": "false"
+        "npm_config_update_notifier": "false",
+        "PSTACK_SERVER_URL": "http://127.0.0.1:4321/"
       }
     }
   }
 }
 ```
 
-`env` 是 MCP 配置里的标准字段（小写），这里只用来关掉 npm 的 audit、fund 和更新提示；
-registry 走 CLI flag，与 `.npmrc` 里的 `@mcp-market:registry=...` 等价。仓库根目录的
-`.npmrc` 只是给手动执行 `npx` 时用的便利配置。
+`env` 是 MCP 配置里的标准字段（小写），这里只用来关掉 npm 的 audit、fund 和更新提示，
+并告诉 client 去哪里找 pstack server；registry 走 CLI flag，与 `.npmrc` 里的
+`@mcp-market:registry=...` 等价。仓库根目录的 `.npmrc` 只是给手动执行 `npx`
+时用的便利配置。
 
 > 改了配置后 Peri 仍显示旧版本？通常是 `~/.npm/_npx` 缓存或旧的 MCP 子进程被复用。
 > 清掉对应缓存、重启 server 即可；首次安装的机器不会遇到。
 
-启动 registry 后在 Peri 中打开本目录即可。工具名形如
-`mcp__mcp-market-echo__echo`（工具）、`mcp__pstack__architect`（技能）。
-修改 `.mcp.json` 后需要新会话才会加载；工具目录在会话开始时冻结，新增的 server
-不会热加载进当前会话。
+先运行 `pnpm dev` 启动 registry 与 pstack server（首次会从 GitHub 拉取技能），
+再在 Peri 中打开本目录即可。工具名形如 `mcp__mcp-market-echo__echo`（工具），
+技能名形如 `mcp__pstack__<skill>`。修改 `.mcp.json` 后需要新会话才会加载；
+工具目录在会话开始时冻结，新增的 server 不会热加载进当前会话。
 
 ## 新增 MCP
 
@@ -266,14 +321,15 @@ export default defineMcp({
 
 ## 安全边界
 
-- **无认证**：任何能访问 registry 端口的人都能读取 registry-data 中的包。只应绑定内网或本机。
+- **无认证**：任何能访问 registry 端口的人都能读取 registry-data 中的包。只应绑定内网或本机。pstack 的 refresh 路由是唯一写入口，默认关闭，配置 `PSTACK_REFRESH_SECRET` 后要求 `Authorization: Bearer <secret>`。
 - **无发布端点**：registry 只读；`POST/GET` 都不是上传入口。上架只发生在构建机写文件时。
 - **构建执行仓库代码**：compiler 会 esbuild 并在 Node 中动态 import 每个 MCP，构建机必须把 `mcps/` 当作可信代码。
-- **环境变量是密钥通道**：`requiredEnv` 只存变量名；shell 只检查是否存在，不打印值。MCP 自己通过 `ToolContext.env` 或 `process.env` 读取本地环境变量；没有任何值会被回传给 registry。
-- **运行时无外部数据源**：MCP 包自包含。pstack-skills 的技能快照随包发布，不改用 GitHub 在线拉取。
+- **环境变量是密钥通道**：`requiredEnv` 只存变量名；shell 只检查是否存在，不打印值。MCP 自己通过 `ToolContext.env` 或 `process.env` 读取本地环境变量；没有任何值会被回传给 registry。`GITHUB_TOKEN` 只由 pstack server 读取，不会进入 client。
+- **pstack 数据面独立**：只有 server（`@mcp-market/pstack-server`）访问 GitHub；client 包只与 `PSTACK_SERVER_URL` 通信。server 代码在 private workspace 包中，不会被打进 npx bundle。
+- **普通 MCP 包自包含**：除 pstack-skills 需要在线 pstack server 外，其他 MCP 的运行时依赖全部打进 tarball；registry 关闭后已安装的普通包仍可运行。
 - **stdout 只允许 JSON-RPC**：shell 启动时把 `console.log/info/debug` 重定向到 stderr；工具异常只写 stderr。
 - **路径约束**：registry 先解码一次，拒绝二次编码、`..`、反斜杠、未知 scope；存储层再次校验路径必须位于 `registry-data` 内。
-- **包内容**：安装后的代码在用户本机执行；构建产物包含完整运行时依赖，不依赖 registry 在线。
+- **包内容**：安装后的代码在用户本机执行；普通 MCP 构建产物包含完整运行时依赖。pstack-skills 的 tarball 只包含 client，server 源码和 `node_modules` 不会被打包。
 
 ## 测试
 
@@ -284,10 +340,15 @@ pnpm test:e2e      # 真实 npm/npx 安装与断网自包含
 pnpm verify        # typecheck + unit + build + e2e
 ```
 
-单元测试覆盖 echo 与 pstack-skills 的编译产物：pstack 测试通过官方
-`SkillsClient` 列出 60 个技能、读取技能正文，并校验 262,944 B 文本资源的 size/digest。
+单元测试覆盖 echo、pstack-skills、pstack-server 与 SDK client：pstack 测试用
+`buildMcpInto` 构建真实的 npx 包，以子进程连接假 upstream + memory storage 的
+pstack server，验证 2 个技能、文本/二进制文件、`If-None-Match` 304 协商和本地
+blob 落盘；server 测试覆盖冷启动、ETag、HEAD、blob、notModified/up-to-date/force、
+refresh 锁、Bearer 鉴权、缓存 key 布局与 commit 不一致保护；另有包纯净性测试，
+确认 server 代码没有进入 client bundle。
 
-E2E 使用临时 `.npmrc`、临时 npm cache/userconfig、`port: 0` registry；不读取或修改全局 npm 配置。
+E2E 使用临时 `.npmrc`、临时 npm cache/userconfig、`port: 0` registry 和 pstack
+server；不读取或修改全局 npm 配置。
 
 ## 文档
 

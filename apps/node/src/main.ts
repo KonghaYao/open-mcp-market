@@ -6,18 +6,43 @@ import { pathToFileURL } from "node:url";
 import { resolve } from "node:path";
 import { createRegistryHandler } from "@mcp-market/registry";
 import { createFsStorage } from "@mcp-market/registry/fs";
+import {
+  createGitHubSkillUpstream,
+  createPstackServer,
+  type PstackServer,
+  type SkillUpstream,
+} from "@mcp-market/pstack-server";
+import { createStorage } from "unstorage";
+import fsDriver from "unstorage/drivers/fs";
 
 const MAX_BODY_BYTES = 1024 * 1024;
+
+export interface PstackOptions {
+  cacheDir?: string;
+  repo?: string;
+  ref?: string;
+  path?: string;
+  license?: string;
+  token?: string;
+  refreshIntervalMs?: number;
+  refreshSecret?: string;
+  /** Test hook: replace the GitHub upstream with a deterministic one. */
+  upstream?: SkillUpstream;
+  /** Wait for the first refresh before returning from startServer(). */
+  waitForReady?: boolean;
+}
 
 export interface StartServerOptions {
   port?: number;
   host?: string;
   data?: string;
+  pstack?: PstackOptions;
 }
 
 export interface RunningServer {
   port: number;
   host: string;
+  pstack?: PstackServer;
   close(): Promise<void>;
 }
 
@@ -63,10 +88,53 @@ function sendJson(
   response.end(text);
 }
 
+function createPstack(options: PstackOptions): PstackServer {
+  const repo = options.repo ?? process.env.PSTACK_REPO ?? "cursor/plugins";
+  const ref = options.ref ?? process.env.PSTACK_REF ?? "main";
+  const source = {
+    repo,
+    ref,
+    path: options.path ?? process.env.PSTACK_PATH ?? "pstack/skills",
+    license: options.license ?? "MIT",
+  };
+  const storage = createStorage({
+    driver: fsDriver({
+      base: resolve(
+        options.cacheDir ??
+          process.env.PSTACK_SERVER_CACHE_DIR ??
+          ".cache/pstack",
+      ),
+    }),
+  });
+  const upstream =
+    options.upstream ??
+    createGitHubSkillUpstream({
+      ...source,
+      token: options.token ?? process.env.GITHUB_TOKEN,
+    });
+  const server = createPstackServer({
+    storage,
+    upstream,
+    ref,
+    refreshIntervalMs:
+      options.refreshIntervalMs ??
+      Number(process.env.PSTACK_REFRESH_INTERVAL_MS ?? 0),
+    refreshSecret:
+      options.refreshSecret ?? process.env.PSTACK_REFRESH_SECRET,
+    logger: (message, error) => {
+      if (error === undefined) console.error(message);
+      else console.error(message, error);
+    },
+  });
+  server.start();
+  return server;
+}
+
 function createRequestHandler(
   dataDir: string,
   originHost: string,
   originPort: number,
+  pstack?: PstackServer,
 ) {
   const storage = createFsStorage(dataDir);
   const registry = createRegistryHandler({ storage });
@@ -124,7 +192,10 @@ function createRequestHandler(
 
     let webResponse: Response;
     try {
-      webResponse = await registry(webRequest);
+      webResponse =
+        pstack && url.pathname.startsWith("/-/pstack/")
+          ? await pstack.handle(webRequest)
+          : await registry(webRequest);
     } catch (error) {
       const message = error instanceof Error ? error.stack : String(error);
       console.error(`Node adapter error: ${message}`);
@@ -175,7 +246,8 @@ export async function startServer(
   const host = options.host ?? "127.0.0.1";
   const data = resolve(options.data ?? "registry-data");
   const port = options.port ?? 4321;
-  const handler = createRequestHandler(data, host, port);
+  const pstack = options.pstack ? createPstack(options.pstack) : undefined;
+  const handler = createRequestHandler(data, host, port, pstack);
 
   const server = createHttpServer((request, response) => {
     void handler(request, response).catch((error: unknown) => {
@@ -205,17 +277,24 @@ export async function startServer(
     throw new Error("Server did not bind to a TCP port");
   }
 
+  if (options.pstack?.waitForReady) {
+    await pstack?.ready();
+  }
+
   return {
     port: address.port,
     host,
-    close: () =>
-      new Promise<void>((resolvePromise, rejectPromise) => {
+    ...(pstack ? { pstack } : {}),
+    close: async () => {
+      await pstack?.close();
+      await new Promise<void>((resolvePromise, rejectPromise) => {
         server.closeAllConnections();
         server.close((error) => {
           if (error) rejectPromise(error);
           else resolvePromise();
         });
-      }),
+      });
+    },
   };
 }
 
@@ -233,6 +312,7 @@ function parseArgs(argv: string[]): StartServerOptions {
       index += 1;
       return value;
     };
+    const pstack = (): PstackOptions => (options.pstack ??= {});
     if (argument === "--port") {
       const raw = next();
       const port = Number(raw);
@@ -244,6 +324,23 @@ function parseArgs(argv: string[]): StartServerOptions {
       options.host = next();
     } else if (argument === "--data") {
       options.data = next();
+    } else if (argument === "--pstack") {
+      pstack();
+    } else if (argument === "--pstack-repo") {
+      pstack().repo = next();
+    } else if (argument === "--pstack-ref") {
+      pstack().ref = next();
+    } else if (argument === "--pstack-path") {
+      pstack().path = next();
+    } else if (argument === "--pstack-cache") {
+      pstack().cacheDir = next();
+    } else if (argument === "--pstack-refresh-ms") {
+      const raw = next();
+      const refreshIntervalMs = Number(raw);
+      if (!Number.isInteger(refreshIntervalMs) || refreshIntervalMs < 0) {
+        throw new Error(`Invalid --pstack-refresh-ms value: ${raw}`);
+      }
+      pstack().refreshIntervalMs = refreshIntervalMs;
     } else {
       throw new Error(`Unknown argument: ${argument}`);
     }
@@ -262,6 +359,11 @@ if (isMain) {
     console.log(
       `mcp-market registry listening on http://${server.host}:${server.port} (data: ${resolve(options.data ?? "registry-data")})`,
     );
+    if (options.pstack) {
+      console.log(
+        `pstack server enabled (repo: ${options.pstack.repo ?? process.env.PSTACK_REPO ?? "cursor/plugins"}, cache: ${resolve(options.pstack.cacheDir ?? process.env.PSTACK_SERVER_CACHE_DIR ?? ".cache/pstack")})`,
+      );
+    }
     const shutdown = (signal: string): void => {
       console.log(`Received ${signal}, shutting down`);
       void server.close().finally(() => process.exit(0));
