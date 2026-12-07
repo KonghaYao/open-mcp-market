@@ -1,4 +1,5 @@
 import { build } from "esbuild";
+import { createHash } from "node:crypto";
 import {
   copyFile,
   mkdir,
@@ -99,6 +100,24 @@ for (const entry of functions) {
 
 await rm(publishDir, { recursive: true, force: true });
 await mkdir(publishDir, { recursive: true });
+
+const builtFunctions = [];
+for (const entry of functions) {
+  const bytes = await readFile(entry.output);
+  const name = entry.output.slice(functionDir.length + 1);
+  builtFunctions.push({
+    name,
+    size: bytes.byteLength,
+    sha256: createHash("sha256").update(bytes).digest("hex"),
+  });
+  // Temporary diagnostic: expose the exact bundle the build produced so it can
+  // be compared with what the deployed function actually loads.
+  await copyFile(entry.output, join(publishDir, `${name}.txt`));
+}
+await writeFile(
+  join(publishDir, "build-info.json"),
+  JSON.stringify({ builtAt: new Date().toISOString(), functions: builtFunctions }, null, 2),
+);
 
 let tarballCount = 0;
 const tarballsDir = join(registryDir, "tarballs");
