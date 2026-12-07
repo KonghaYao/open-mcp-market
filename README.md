@@ -249,9 +249,9 @@ pnpm verify:deploy https://<site>.netlify.app
 
 ## 在 Peri 中使用
 
-仓库根目录的 `.mcp.json` 声明了 pstack stdio MCP，客户端会通过 `npx` 按需启动。
-registry 地址通过 `npx` 的 scoped CLI flag 传入；`env` 只放 npm 静默开关和
-`PSTACK_SERVER_URL`：
+pstack stdio MCP 配置在 Peri 的全局设置 `~/.peri/settings.json` 的 `mcpServers`
+里，不随仓库分发。registry 指向已部署的站点，`PSTACK_SERVER_URL` 指向独立运行的
+pstack server：
 
 ```json
 {
@@ -261,7 +261,7 @@ registry 地址通过 `npx` 的 scoped CLI flag 传入；`env` 只放 npm 静默
       "command": "npx",
       "args": [
         "-y",
-        "--@mcp-market:registry=http://127.0.0.1:4321/",
+        "--@mcp-market:registry=https://mcp-market.netlify.app/",
         "@mcp-market/pstack-skills@latest"
       ],
       "env": {
@@ -275,18 +275,17 @@ registry 地址通过 `npx` 的 scoped CLI flag 传入；`env` 只放 npm 静默
 }
 ```
 
-`env` 是 MCP 配置里的标准字段（小写），这里只用来关掉 npm 的 audit、fund 和更新提示，
-并告诉 client 去哪里找 pstack server；registry 走 CLI flag，与 `.npmrc` 里的
-`@mcp-market:registry=...` 等价。仓库根目录的 `.npmrc` 只是给手动执行 `npx`
-时用的便利配置。
+`env` 是 MCP 配置里的标准字段（小写）。`PSTACK_SERVER_URL` 必须可达；本仓库的
+`pnpm dev` 会在 `127.0.0.1:4321` 同时启动 registry 与 pstack server（首次会从
+GitHub 拉取技能）。如果 pstack 部署在别处，改这个地址即可。开发本仓库的包时，
+把 registry 换回 `http://127.0.0.1:4321/` 即可安装本地构建的版本。
 
 > 改了配置后 Peri 仍显示旧版本？通常是 `~/.npm/_npx` 缓存或旧的 MCP 子进程被复用。
 > 清掉对应缓存、重启 server 即可；首次安装的机器不会遇到。
 
-先运行 `pnpm dev` 启动 registry 与 pstack server（首次会从 GitHub 拉取技能），
-再在 Peri 中打开本目录即可。工具名形如 `mcp__mcp-market-echo__echo`（工具），
-技能名形如 `mcp__pstack__<skill>`。修改 `.mcp.json` 后需要新会话才会加载；
-工具目录在会话开始时冻结，新增的 server 不会热加载进当前会话。
+工具名形如 `mcp__mcp-market-echo__echo`（工具），技能名形如
+`mcp__pstack__<skill>`。修改 MCP 配置后需要新会话才会加载；工具目录在会话开始时
+冻结，新增的 server 不会热加载进当前会话。
 
 ## 新增 MCP
 
