@@ -18,15 +18,17 @@ const functionDir = join(rootDir, "netlify", "functions");
 const functions = [
   {
     source: join(rootDir, "netlify", "server.ts"),
-    output: join(functionDir, "registry.mjs"),
+    // A fresh name avoids a Netlify deploy cache that kept serving the broken
+    // artifact uploaded under the old "registry" name.
+    output: join(functionDir, "api.mjs"),
   },
   {
     source: join(rootDir, "netlify", "refresh-pstack.ts"),
-    output: join(functionDir, "refresh-pstack.mjs"),
+    output: join(functionDir, "pstack-refresh.mjs"),
   },
   {
     source: join(rootDir, "netlify", "probe.ts"),
-    output: join(functionDir, "probe.mjs"),
+    output: join(functionDir, "probe3.mjs"),
   },
   {
     source: join(rootDir, "netlify", "probe2.ts"),
@@ -62,6 +64,13 @@ if (packuments.length === 0) {
 // fails at runtime on their TypeScript entrypoints. Bundle every function here
 // so the deployed artifacts only import Node builtins.
 await mkdir(functionDir, { recursive: true });
+// Generated bundles are gitignored, so a warm build directory can hold
+// functions from earlier runs. Remove them before writing the current set.
+for (const file of await readdir(functionDir)) {
+  if (file.endsWith(".mjs")) {
+    await rm(join(functionDir, file), { force: true });
+  }
+}
 for (const entry of functions) {
   await build({
     entryPoints: [entry.source],

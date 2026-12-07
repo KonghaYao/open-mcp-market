@@ -6,7 +6,7 @@ import { readFile } from "node:fs/promises";
  * (without importing it) and reports what is actually on disk.
  */
 export default async function probe(): Promise<Response> {
-  const file = new URL("./registry.mjs", import.meta.url);
+  const file = new URL("./api.mjs", import.meta.url);
   const info: Record<string, unknown> = { file: file.pathname };
   try {
     const text = await readFile(file, "utf8");
