@@ -8,27 +8,19 @@ import {
 } from "@mcp-market/pstack-server";
 
 /**
- * Netlify runtime for the pstack cache.
+ * Netlify runtime for the skills cache.
  *
- * The data lives in Netlify Blobs, so it survives cold starts and is shared by
- * every function instance. A scheduled function refreshes it; the manifest
- * route also warms an empty cache on the first request so a fresh deploy does
- * not stay cold until the next schedule tick.
+ * Both the pstack and OpenSpec sources share one Netlify Blobs store and the
+ * same `createPstackServer` implementation; only the route prefix, upstream,
+ * and cacheBase differ. The data lives in Netlify Blobs, so it survives cold
+ * starts and is shared by every function instance. A scheduled function
+ * refreshes both sources; each manifest route also warms an empty cache on
+ * the first request so a fresh deploy does not stay cold until the next
+ * schedule tick.
  */
 
-const REF = process.env.PSTACK_REF ?? "main";
-const SOURCE = {
-  repo: process.env.PSTACK_REPO ?? "cursor/plugins",
-  ref: REF,
-  path: process.env.PSTACK_PATH ?? "pstack/skills",
-  license: process.env.PSTACK_LICENSE ?? "MIT",
-};
-const CACHE_BASE = process.env.PSTACK_CACHE_BASE ?? "pstack:v1";
 const STORE_NAME = process.env.PSTACK_BLOBS_STORE ?? "pstack";
-const WARMUP_BUDGET_MS = Number(
-  process.env.PSTACK_NETLIFY_WARMUP_MS ?? "8000",
-);
-const LOCK_TTL_MS = Number(process.env.PSTACK_LOCK_TTL_MS ?? "30000");
+const GITHUB_TOKEN = process.env.GITHUB_TOKEN;
 
 const storage = createStorage({
   driver: netlifyBlobsDriver({
@@ -37,10 +29,7 @@ const storage = createStorage({
   }),
 });
 
-/** Last scheduled refresh attempt, exposed on /-/pstack/health. */
-export const REFRESH_STATUS_KEY = `${CACHE_BASE}:refresh-status`;
-
-export interface PstackRefreshStatus {
+export interface RefreshStatus {
   stage: "start" | "done" | "error";
   startedAt: string;
   finishedAt?: string;
@@ -48,92 +37,181 @@ export interface PstackRefreshStatus {
   error?: string;
 }
 
-export async function recordRefreshStatus(
-  status: PstackRefreshStatus,
-): Promise<void> {
-  await storage.setItem(REFRESH_STATUS_KEY, status);
+export interface SkillRuntimeOptions {
+  /** Short name used in logs and returned by the scheduled refresh. */
+  label: string;
+  /** Route prefix served by this runtime, e.g. `/-/openspec`. */
+  routeBase: string;
+  repo: string;
+  ref: string;
+  path: string;
+  license: string;
+  cacheBase: string;
+  warmupBudgetMs: number;
+  lockTtlMs: number;
+  refreshSecret?: string;
+  token?: string;
 }
 
-export async function readRefreshStatus(): Promise<PstackRefreshStatus | null> {
-  return await storage.getItem<PstackRefreshStatus>(REFRESH_STATUS_KEY);
+export interface SkillRuntime {
+  label: string;
+  routeBase: string;
+  /** Storage key for the last scheduled refresh attempt. */
+  refreshStatusKey: string;
+  handle(request: Request): Promise<Response>;
+  refresh(): Promise<RefreshResult>;
+  recordRefreshStatus(status: RefreshStatus): Promise<void>;
+  readRefreshStatus(): Promise<RefreshStatus | null>;
 }
 
-let serverPromise: Promise<PstackServer> | undefined;
-let warmup: Promise<void> | undefined;
-
-function getServer(): Promise<PstackServer> {
-  serverPromise ??= Promise.resolve(
-    createPstackServer({
-      storage,
-      upstream: createGitHubSkillUpstream({
-        ...SOURCE,
-        ...(process.env.GITHUB_TOKEN ? { token: process.env.GITHUB_TOKEN } : {}),
-      }),
-      ref: REF,
-      cacheBase: CACHE_BASE,
-      lockTtlMs: LOCK_TTL_MS,
-      ...(process.env.PSTACK_REFRESH_SECRET
-        ? { refreshSecret: process.env.PSTACK_REFRESH_SECRET }
-        : {}),
-    }),
+async function injectRefreshStatus(
+  response: Response,
+  status: RefreshStatus | null,
+): Promise<Response> {
+  if (!status) return response;
+  const body = (await response.json()) as Record<string, unknown>;
+  const text = JSON.stringify({ ...body, refresh: status });
+  const headers = new Headers(response.headers);
+  headers.set(
+    "content-length",
+    String(new TextEncoder().encode(text).byteLength),
   );
-  return serverPromise;
+  return new Response(text, { status: response.status, headers });
 }
 
-async function warmUp(server: PstackServer): Promise<void> {
-  warmup ??= (async () => {
-    try {
-      await Promise.race([
-        server.refresh().then((result) => {
-          console.log("pstack warmup", JSON.stringify(result));
+export function createSkillRuntime(
+  options: SkillRuntimeOptions,
+): SkillRuntime {
+  const refreshStatusKey = `${options.cacheBase}:refresh-status`;
+  const manifestPath = `${options.routeBase}/manifest`;
+  const healthPath = `${options.routeBase}/health`;
+
+  let serverPromise: Promise<PstackServer> | undefined;
+  let warmup: Promise<void> | undefined;
+
+  function getServer(): Promise<PstackServer> {
+    serverPromise ??= Promise.resolve(
+      createPstackServer({
+        storage,
+        upstream: createGitHubSkillUpstream({
+          repo: options.repo,
+          ref: options.ref,
+          path: options.path,
+          license: options.license,
+          ...(options.token ? { token: options.token } : {}),
         }),
-        new Promise<void>((resolve) => setTimeout(resolve, WARMUP_BUDGET_MS)),
-      ]);
-    } catch (error) {
-      console.error("pstack warmup failed", error);
-    } finally {
-      warmup = undefined;
-    }
-  })();
-  await warmup;
-}
-
-export async function handlePstack(request: Request): Promise<Response> {
-  const server = await getServer();
-  let response = await server.handle(request);
-  const url = new URL(request.url);
-
-  // Only the manifest needs a warm cache; blobs are fetched afterwards. A
-  // failed warmup still returns 503 with the server's retry-after header.
-  if (response.status === 503 && url.pathname === "/-/pstack/manifest") {
-    await warmUp(server);
-    response = await server.handle(request);
+        ref: options.ref,
+        routeBase: options.routeBase,
+        cacheBase: options.cacheBase,
+        lockTtlMs: options.lockTtlMs,
+        ...(options.refreshSecret
+          ? { refreshSecret: options.refreshSecret }
+          : {}),
+      }),
+    );
+    return serverPromise;
   }
 
-  // Health reports the last scheduled run so a silent cron failure is visible
-  // from the outside instead of only in the Netlify function logs.
-  if (
-    response.status === 200 &&
-    request.method === "GET" &&
-    url.pathname === "/-/pstack/health"
-  ) {
-    const status = await readRefreshStatus().catch(() => null);
-    if (status) {
-      const body = (await response.json()) as Record<string, unknown>;
-      const text = JSON.stringify({ ...body, refresh: status });
-      const headers = new Headers(response.headers);
-      headers.set(
-        "content-length",
-        String(new TextEncoder().encode(text).byteLength),
-      );
-      return new Response(text, { status: response.status, headers });
-    }
+  async function warmUp(server: PstackServer): Promise<void> {
+    warmup ??= (async () => {
+      try {
+        await Promise.race([
+          server.refresh().then((result) => {
+            console.log(`${options.label} warmup`, JSON.stringify(result));
+          }),
+          new Promise<void>((resolve) =>
+            setTimeout(resolve, options.warmupBudgetMs),
+          ),
+        ]);
+      } catch (error) {
+        console.error(`${options.label} warmup failed`, error);
+      } finally {
+        warmup = undefined;
+      }
+    })();
+    await warmup;
   }
 
-  return response;
+  async function recordRefreshStatus(status: RefreshStatus): Promise<void> {
+    await storage.setItem(refreshStatusKey, status);
+  }
+
+  async function readRefreshStatus(): Promise<RefreshStatus | null> {
+    return await storage.getItem<RefreshStatus>(refreshStatusKey);
+  }
+
+  async function handle(request: Request): Promise<Response> {
+    const server = await getServer();
+    let response = await server.handle(request);
+    const url = new URL(request.url);
+
+    // Only the manifest needs a warm cache; blobs are fetched afterwards. A
+    // failed warmup still returns 503 with the server's retry-after header.
+    if (response.status === 503 && url.pathname === manifestPath) {
+      await warmUp(server);
+      response = await server.handle(request);
+    }
+
+    // Health reports the last scheduled run so a silent cron failure is
+    // visible from the outside instead of only in the Netlify function logs.
+    if (
+      response.status === 200 &&
+      request.method === "GET" &&
+      url.pathname === healthPath
+    ) {
+      const status = await readRefreshStatus().catch(() => null);
+      return await injectRefreshStatus(response, status);
+    }
+
+    return response;
+  }
+
+  return {
+    label: options.label,
+    routeBase: options.routeBase,
+    refreshStatusKey,
+    handle,
+    refresh: () => getServer().then((server) => server.refresh()),
+    recordRefreshStatus,
+    readRefreshStatus,
+  };
 }
 
-export async function refreshPstack() {
-  const server = await getServer();
-  return await server.refresh();
-}
+export const pstackRuntime = createSkillRuntime({
+  label: "pstack",
+  routeBase: "/-/pstack",
+  repo: process.env.PSTACK_REPO ?? "cursor/plugins",
+  ref: process.env.PSTACK_REF ?? "main",
+  path: process.env.PSTACK_PATH ?? "pstack/skills",
+  license: process.env.PSTACK_LICENSE ?? "MIT",
+  cacheBase: process.env.PSTACK_CACHE_BASE ?? "pstack:v1",
+  warmupBudgetMs: Number(process.env.PSTACK_NETLIFY_WARMUP_MS ?? "8000"),
+  lockTtlMs: Number(process.env.PSTACK_LOCK_TTL_MS ?? "30000"),
+  ...(process.env.PSTACK_REFRESH_SECRET
+    ? { refreshSecret: process.env.PSTACK_REFRESH_SECRET }
+    : {}),
+  ...(GITHUB_TOKEN ? { token: GITHUB_TOKEN } : {}),
+});
+
+export const openspecRuntime = createSkillRuntime({
+  label: "openspec",
+  routeBase: "/-/openspec",
+  repo: process.env.OPENSPEC_REPO ?? "Fission-AI/OpenSpec",
+  ref: process.env.OPENSPEC_REF ?? "main",
+  path: process.env.OPENSPEC_PATH ?? "skills",
+  license: process.env.OPENSPEC_LICENSE ?? "MIT",
+  cacheBase: process.env.OPENSPEC_CACHE_BASE ?? "openspec:v1",
+  warmupBudgetMs: Number(process.env.OPENSPEC_NETLIFY_WARMUP_MS ?? "8000"),
+  lockTtlMs: Number(process.env.OPENSPEC_LOCK_TTL_MS ?? "30000"),
+  ...(process.env.OPENSPEC_REFRESH_SECRET
+    ? { refreshSecret: process.env.OPENSPEC_REFRESH_SECRET }
+    : {}),
+  ...(GITHUB_TOKEN ? { token: GITHUB_TOKEN } : {}),
+});
+
+export const handlePstack = pstackRuntime.handle;
+export const handleOpenspec = openspecRuntime.handle;
+export const refreshPstack = (): Promise<RefreshResult> =>
+  pstackRuntime.refresh();
+export const refreshOpenspec = (): Promise<RefreshResult> =>
+  openspecRuntime.refresh();

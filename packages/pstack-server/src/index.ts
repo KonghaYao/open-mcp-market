@@ -9,6 +9,8 @@ export interface PstackServerOptions {
   upstream: SkillUpstream;
   /** Ref name used for the cache pointer, e.g. `main`. */
   ref: string;
+  /** Prefix for the manifest, blob, refresh, and health routes. */
+  routeBase?: string;
   cacheBase?: string;
   /**
    * How long a refresh lock is honored. Serverless platforms kill a refresh
@@ -43,6 +45,18 @@ export interface PstackServer {
 
 function countFiles(manifest: SkillManifest): number {
   return manifest.skills.reduce((total, skill) => total + skill.files.length, 0);
+}
+
+const DEFAULT_ROUTE_BASE = "/-/pstack";
+
+function normalizeRouteBase(routeBase: string): string {
+  const trimmed = routeBase.replace(/\/+$/, "");
+  if (!trimmed.startsWith("/")) {
+    throw new Error(
+      `routeBase must be an absolute path such as "/-/pstack": ${routeBase}`,
+    );
+  }
+  return trimmed;
 }
 
 function etagMatches(header: string | null, etag: string): boolean {
@@ -83,6 +97,11 @@ export function createPstackServer(options: PstackServerOptions): PstackServer {
     options.cacheBase,
     options.lockTtlMs,
   );
+  const routeBase = normalizeRouteBase(options.routeBase ?? DEFAULT_ROUTE_BASE);
+  const manifestPath = `${routeBase}/manifest`;
+  const blobPrefix = `${routeBase}/blobs/`;
+  const refreshPath = `${routeBase}/refresh`;
+  const healthPath = `${routeBase}/health`;
   const log =
     options.logger ??
     ((message: string, error?: unknown) => {
@@ -191,7 +210,7 @@ export function createPstackServer(options: PstackServerOptions): PstackServer {
     const method = request.method.toUpperCase();
     const isHead = method === "HEAD";
 
-    if (url.pathname === "/-/pstack/manifest") {
+    if (url.pathname === manifestPath) {
       if (method !== "GET" && !isHead) {
         return json(
           405,
@@ -224,8 +243,10 @@ export function createPstackServer(options: PstackServerOptions): PstackServer {
       return json(200, state.manifest, { headers, head: isHead });
     }
 
-    const blobMatch = /^\/-\/pstack\/blobs\/([0-9a-f]{64})$/.exec(url.pathname);
-    if (blobMatch) {
+    const blobHex = url.pathname.startsWith(blobPrefix)
+      ? url.pathname.slice(blobPrefix.length)
+      : "";
+    if (/^[0-9a-f]{64}$/.test(blobHex)) {
       if (method !== "GET" && !isHead) {
         return json(
           405,
@@ -233,7 +254,7 @@ export function createPstackServer(options: PstackServerOptions): PstackServer {
           { headers: { allow: "GET, HEAD" } },
         );
       }
-      const etag = `"${blobMatch[1]}"`;
+      const etag = `"${blobHex}"`;
       if (etagMatches(request.headers.get("if-none-match"), etag)) {
         return new Response(null, {
           status: 304,
@@ -243,7 +264,7 @@ export function createPstackServer(options: PstackServerOptions): PstackServer {
           },
         });
       }
-      const bytes = await cache.getBlob(`sha256:${blobMatch[1]}`);
+      const bytes = await cache.getBlob(`sha256:${blobHex}`);
       if (!bytes) {
         return json(
           404,
@@ -266,7 +287,7 @@ export function createPstackServer(options: PstackServerOptions): PstackServer {
       });
     }
 
-    if (url.pathname === "/-/pstack/refresh") {
+    if (url.pathname === refreshPath) {
       if (method !== "POST") {
         return json(
           405,
@@ -293,7 +314,7 @@ export function createPstackServer(options: PstackServerOptions): PstackServer {
       return json(200, result);
     }
 
-    if (url.pathname === "/-/pstack/health") {
+    if (url.pathname === healthPath) {
       if (method !== "GET" && !isHead) {
         return json(
           405,

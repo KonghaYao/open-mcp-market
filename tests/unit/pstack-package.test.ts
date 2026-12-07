@@ -58,8 +58,9 @@ describe("pstack-skills package purity", () => {
   });
 
   it("client bundle 确实包含协商缓存用的 server 路径", () => {
-    expect(mcp).toContain("/-/pstack/manifest");
-    expect(mcp).toContain("/-/pstack/blobs/");
+    expect(mcp).toContain("/-/pstack");
+    expect(mcp).toContain("/manifest");
+    expect(mcp).toContain("/blobs/");
   });
 
   it("tarball 不携带 node_modules 或 server 源码", async () => {

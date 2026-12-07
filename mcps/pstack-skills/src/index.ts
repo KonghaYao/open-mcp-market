@@ -1,7 +1,7 @@
 import { defineMcp } from "@mcp-market/sdk";
 import { createRemoteSkillSource } from "@mcp-market/sdk/client";
+import { createFileSkillCache } from "@mcp-market/sdk/node-cache";
 import type { SkillSource } from "@mcp-market/sdk/skills";
-import { createFileSkillCache } from "./cache.js";
 
 /**
  * Revalidate on every operation by default: the manifest request is a cheap
@@ -23,7 +23,10 @@ function getSource(): SkillSource {
   }
   source = createRemoteSkillSource({
     baseUrl: serverUrl,
-    cache: createFileSkillCache(),
+    cache: createFileSkillCache({
+      namespace: "pstack-skills",
+      envVar: "PSTACK_CACHE_DIR",
+    }),
     revalidateMs: parseRevalidateMs(process.env.PSTACK_REVALIDATE_MS),
   });
   return source;

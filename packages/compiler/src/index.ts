@@ -47,6 +47,27 @@ export interface BuiltMcp {
   tarballPath: string;
   packumentPath: string;
   manifest: McpManifest;
+  registryManifest: RegistryManifest;
+}
+
+/** One skill in the market metadata written next to the packument. */
+export interface RegistrySkillSummary {
+  name: string;
+  description: string;
+  /** `skill://<name>/SKILL.md` */
+  uri: string;
+}
+
+/**
+ * Extra metadata for the market page. It lives in
+ * `registry-data/manifests/<id>.json`; the tarball's own manifest keeps the
+ * minimal shape the shell validates at startup.
+ */
+export interface RegistryManifest extends McpManifest {
+  hasSkills: boolean;
+  /** Skills bundled with the package; empty for remote sources. */
+  skills: RegistrySkillSummary[];
+  links?: Record<string, string>;
 }
 
 export interface BuildRegistryResult {
@@ -221,6 +242,60 @@ function toolManifests(
   });
 }
 
+class SkillListingTimeoutError extends Error {}
+
+/**
+ * Local skill sources are read at build time so a broken bundle fails the
+ * build and the market page can list the skills without running the MCP.
+ * Sources that need environment variables (pstack) are skipped: their catalog
+ * is served by the remote server at runtime.
+ */
+async function collectSkillSummaries(
+  definition: McpDefinition,
+  id: string,
+): Promise<RegistrySkillSummary[]> {
+  if (definition.skills === undefined) return [];
+  if ((definition.requiredEnv ?? []).length > 0) return [];
+
+  let timer: NodeJS.Timeout | undefined;
+  try {
+    const listing = await Promise.race([
+      definition.skills.list({}, { env: {} }),
+      new Promise<never>((_resolve, reject) => {
+        timer = setTimeout(
+          () => reject(new SkillListingTimeoutError("timed out after 5s")),
+          5_000,
+        );
+      }),
+    ]);
+    return listing.skills.map((skill) => ({
+      name: skill.frontmatter.name,
+      description: skill.frontmatter.description,
+      uri: skill.uri,
+    }));
+  } catch (error) {
+    const message = error instanceof Error ? error.message : String(error);
+    throw new Error(
+      `Failed to list bundled skills for MCP "${id}": ${message}`,
+    );
+  } finally {
+    if (timer !== undefined) clearTimeout(timer);
+  }
+}
+
+function readLinks(value: unknown): Record<string, string> | undefined {
+  if (value === null || typeof value !== "object" || Array.isArray(value)) {
+    return undefined;
+  }
+  const links: Record<string, string> = {};
+  for (const [key, link] of Object.entries(value)) {
+    if (key.trim() !== "" && typeof link === "string" && link.trim() !== "") {
+      links[key] = link;
+    }
+  }
+  return Object.keys(links).length > 0 ? links : undefined;
+}
+
 async function discoverMcpIds(rootDir: string, filter?: string): Promise<string[]> {
   if (filter !== undefined && !ID_PATTERN.test(filter)) {
     throw new Error(
@@ -309,6 +384,12 @@ async function buildMcpModule(
       minify: false,
       logLevel: "silent",
       absWorkingDir: rootDir,
+      // CommonJS dependencies (yaml, for example) call require() for Node
+      // builtins. In ESM output esbuild routes those through a __require shim
+      // that throws unless a real require exists, so give the bundle one.
+      banner: {
+        js: 'import { createRequire } from "node:module"; const require = createRequire(import.meta.url);',
+      },
     });
   } catch (error) {
     const message = error instanceof Error ? error.message : String(error);
@@ -464,14 +545,19 @@ async function buildOne(
   const hasLicense = await pathExists(licenseSource);
 
   let license: string | undefined;
+  let links: Record<string, string> | undefined;
   const sourcePackagePath = join(rootDir, "mcps", id, "package.json");
   if (await pathExists(sourcePackagePath)) {
     const sourcePackage = JSON.parse(
       await readFile(sourcePackagePath, "utf8"),
-    ) as { license?: unknown };
+    ) as {
+      license?: unknown;
+      mcpMarket?: { links?: unknown };
+    };
     if (typeof sourcePackage.license === "string") {
       license = sourcePackage.license;
     }
+    links = readLinks(sourcePackage.mcpMarket?.links);
   }
 
   const mcpBundle = await buildMcpModule(rootDir, id, distDir);
@@ -491,6 +577,7 @@ async function buildOne(
   }
   validateMcpDefinition(definition, id);
 
+  const skillSummaries = await collectSkillSummaries(definition, id);
   const manifest: McpManifest = {
     id,
     packageName,
@@ -601,6 +688,17 @@ async function buildOne(
     `${JSON.stringify(packument, null, 2)}\n`,
   );
 
+  const registryManifest: RegistryManifest = {
+    ...manifest,
+    hasSkills: definition.skills !== undefined,
+    skills: skillSummaries,
+    ...(links !== undefined ? { links } : {}),
+  };
+  await atomicWriteFile(
+    join(registryDir, "manifests", `${id}.json`),
+    `${JSON.stringify(registryManifest, null, 2)}\n`,
+  );
+
   return {
     id,
     packageName,
@@ -608,6 +706,7 @@ async function buildOne(
     tarballPath: destinationTarball,
     packumentPath,
     manifest,
+    registryManifest,
   };
 }
 

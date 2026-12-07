@@ -2,6 +2,7 @@ import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { mkdir, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { createNetlifyRegistryHandler } from "../../netlify/registry-handler.js";
+import { createDispatcher } from "../../netlify/dispatch.js";
 import { cleanup, makeTempDir } from "../helpers/build.js";
 
 const VERSION = "0.0.123";
@@ -87,5 +88,51 @@ describe("netlify registry adapter", () => {
     expect(response.status).toBe(200);
     expect(response.body).toBeNull();
     expect(response.headers.get("content-length")).toBe(String(TARBALL.length));
+  });
+});
+
+describe("netlify dispatch", () => {
+  it("routes pstack and openspec prefixes to their own handlers", async () => {
+    const calls: string[] = [];
+    const dispatcher = createDispatcher({
+      registry: async () => {
+        calls.push("registry");
+        return new Response("registry");
+      },
+      pstack: async () => {
+        calls.push("pstack");
+        return new Response("pstack");
+      },
+      openspec: async () => {
+        calls.push("openspec");
+        return new Response("openspec");
+      },
+    });
+
+    const openspec = await dispatcher(
+      new Request("https://preview.test/-/openspec/manifest"),
+      {},
+    );
+    expect(await openspec.text()).toBe("openspec");
+
+    const openspecHealth = await dispatcher(
+      new Request("https://preview.test/-/openspec/health"),
+      {},
+    );
+    expect(await openspecHealth.text()).toBe("openspec");
+
+    const pstack = await dispatcher(
+      new Request("https://preview.test/-/pstack/manifest"),
+      {},
+    );
+    expect(await pstack.text()).toBe("pstack");
+
+    const registry = await dispatcher(
+      new Request("https://preview.test/market.json"),
+      {},
+    );
+    expect(await registry.text()).toBe("registry");
+
+    expect(calls).toEqual(["openspec", "openspec", "pstack", "registry"]);
   });
 });

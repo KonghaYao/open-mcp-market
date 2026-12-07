@@ -25,6 +25,8 @@ export interface SkillManifestCache {
 export interface RemoteSkillSourceOptions {
   /** Base server URL, without a trailing slash. */
   baseUrl: string;
+  /** Prefix for the manifest and blob routes. */
+  routeBase?: string;
   cache: SkillManifestCache;
   fetch?: typeof fetch;
   /**
@@ -34,13 +36,22 @@ export interface RemoteSkillSourceOptions {
   revalidateMs?: number;
 }
 
-const MANIFEST_PATH = "/-/pstack/manifest";
-const BLOB_PATH = "/-/pstack/blobs/";
+const DEFAULT_ROUTE_BASE = "/-/pstack";
 const DEFAULT_REVALIDATE_MS = 30_000;
 
 function trimBaseUrl(baseUrl: string): string {
   const trimmed = baseUrl.replace(/\/+$/, "");
   if (trimmed === "") throw new Error("skills server baseUrl must not be empty");
+  return trimmed;
+}
+
+function normalizeRouteBase(routeBase: string): string {
+  const trimmed = routeBase.replace(/\/+$/, "");
+  if (!trimmed.startsWith("/")) {
+    throw new Error(
+      `routeBase must be an absolute path such as "/-/pstack": ${routeBase}`,
+    );
+  }
   return trimmed;
 }
 
@@ -98,6 +109,9 @@ export function createRemoteSkillSource(
   options: RemoteSkillSourceOptions,
 ): SkillSource {
   const baseUrl = trimBaseUrl(options.baseUrl);
+  const routeBase = normalizeRouteBase(options.routeBase ?? DEFAULT_ROUTE_BASE);
+  const manifestPath = `${routeBase}/manifest`;
+  const blobPath = `${routeBase}/blobs/`;
   const fetchImpl = options.fetch ?? globalThis.fetch;
   if (typeof fetchImpl !== "function") {
     throw new Error("fetch is not available in this runtime");
@@ -125,7 +139,7 @@ export function createRemoteSkillSource(
 
     let response: Response;
     try {
-      response = await fetchImpl(`${baseUrl}${MANIFEST_PATH}`, { headers });
+      response = await fetchImpl(`${baseUrl}${manifestPath}`, { headers });
     } catch (error) {
       if (cached) return cached.manifest;
       throw new Error(
@@ -143,7 +157,7 @@ export function createRemoteSkillSource(
     if (!response.ok) {
       if (cached) return cached.manifest;
       throw new Error(
-        `pstack server returned HTTP ${response.status} for ${MANIFEST_PATH}`,
+        `pstack server returned HTTP ${response.status} for ${manifestPath}`,
       );
     }
 
@@ -199,7 +213,7 @@ export function createRemoteSkillSource(
     const hex = digestHex(file.digest);
     let response: Response;
     try {
-      response = await fetchImpl(`${baseUrl}${BLOB_PATH}${hex}`);
+      response = await fetchImpl(`${baseUrl}${blobPath}${hex}`);
     } catch (error) {
       throw new Error(
         `cannot fetch skill file ${file.uri} from ${baseUrl}: ${errorMessage(error)}`,

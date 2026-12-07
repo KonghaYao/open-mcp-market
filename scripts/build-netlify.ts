@@ -2,6 +2,7 @@ import { build } from "esbuild";
 import { execFile } from "node:child_process";
 import {
   copyFile,
+  cp,
   mkdir,
   readFile,
   readdir,
@@ -125,6 +126,17 @@ for (const entry of functions) {
 await rm(publishDir, { recursive: true, force: true });
 await mkdir(publishDir, { recursive: true });
 
+// The market page is a static app shell. It reads /market.json (generated
+// below) and the live pstack manifest from the same origin, so no framework
+// or build step is involved beyond copying files.
+const webDir = join(rootDir, "web");
+await requireDirectory(webDir, "web directory");
+for (const entry of await readdir(webDir, { withFileTypes: true })) {
+  await cp(join(webDir, entry.name), join(publishDir, entry.name), {
+    recursive: true,
+  });
+}
+
 let tarballCount = 0;
 const tarballsDir = join(registryDir, "tarballs");
 for (const entry of await readdir(tarballsDir, { withFileTypes: true })) {
@@ -141,12 +153,148 @@ for (const entry of await readdir(tarballsDir, { withFileTypes: true })) {
   }
 }
 
+interface MarketPackument {
+  name?: string;
+  description?: string;
+  "dist-tags"?: { latest?: string };
+  versions?: Record<
+    string,
+    { description?: string; dist?: { tarball?: string } }
+  >;
+}
+
+interface RegistryManifestFile {
+  tools?: { name?: unknown; description?: unknown }[];
+  requiredEnv?: unknown;
+  hasSkills?: unknown;
+  skills?: { name?: unknown; description?: unknown; uri?: unknown }[];
+  links?: unknown;
+}
+
+interface MarketPackage {
+  id: string;
+  name: string;
+  version: string;
+  description: string;
+  tarball?: string;
+  tools: { name: string; description: string }[];
+  requiredEnv: string[];
+  hasSkills: boolean;
+  skills: { name: string; description: string; uri: string }[];
+  links?: Record<string, string>;
+}
+
+function stringRecord(value: unknown): Record<string, string> | undefined {
+  if (value === null || typeof value !== "object" || Array.isArray(value)) {
+    return undefined;
+  }
+  const entries = Object.entries(value).filter(
+    (entry): entry is [string, string] =>
+      entry[0].trim() !== "" &&
+      typeof entry[1] === "string" &&
+      entry[1].trim() !== "",
+  );
+  return entries.length > 0 ? Object.fromEntries(entries) : undefined;
+}
+
+const marketPackages: MarketPackage[] = [];
+for (const file of packuments.sort()) {
+  const id = file.replace(/\.json$/, "");
+  const packument = JSON.parse(
+    await readFile(join(registryDir, "packuments", file), "utf8"),
+  ) as MarketPackument;
+  const latest = packument["dist-tags"]?.latest;
+  const version = latest === undefined ? undefined : packument.versions?.[latest];
+
+  let registryManifest: RegistryManifestFile | undefined;
+  try {
+    registryManifest = JSON.parse(
+      await readFile(join(registryDir, "manifests", file), "utf8"),
+    ) as RegistryManifestFile;
+  } catch (error) {
+    // Older registries predate the extra metadata; the page still works.
+    if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
+  }
+
+  const tools = (registryManifest?.tools ?? [])
+    .filter(
+      (tool): tool is { name: string; description?: unknown } =>
+        typeof tool?.name === "string" && tool.name !== "",
+    )
+    .map((tool) => ({
+      name: tool.name,
+      description:
+        typeof tool.description === "string" ? tool.description : "",
+    }));
+
+  const skills = (registryManifest?.skills ?? [])
+    .filter(
+      (
+        skill,
+      ): skill is { name: string; description: string; uri: string } =>
+        typeof skill?.name === "string" &&
+        typeof skill.description === "string" &&
+        typeof skill.uri === "string",
+    )
+    .map((skill) => ({
+      name: skill.name,
+      description: skill.description,
+      uri: skill.uri,
+    }));
+
+  const requiredEnv = Array.isArray(registryManifest?.requiredEnv)
+    ? registryManifest.requiredEnv.filter(
+        (name): name is string => typeof name === "string" && name !== "",
+      )
+    : [];
+  const links = stringRecord(registryManifest?.links);
+
+  marketPackages.push({
+    id,
+    name: packument.name ?? `@mcp-market/${id}`,
+    version: latest ?? "0.0.0",
+    description: version?.description ?? packument.description ?? "",
+    ...(version?.dist?.tarball !== undefined
+      ? { tarball: version.dist.tarball }
+      : {}),
+    tools,
+    requiredEnv,
+    hasSkills: registryManifest?.hasSkills === true,
+    skills,
+    ...(links !== undefined ? { links } : {}),
+  });
+}
+
+await writeFile(
+  join(publishDir, "market.json"),
+  `${JSON.stringify(
+    { generatedAt: new Date().toISOString(), packages: marketPackages },
+    null,
+    2,
+  )}\n`,
+);
+
 await writeFile(
   join(publishDir, "_headers"),
   [
     "/@mcp-market/*",
     "  Content-Type: application/octet-stream",
     "  Cache-Control: public, max-age=31536000, immutable",
+    "",
+    "/",
+    "  Cache-Control: public, max-age=0, must-revalidate",
+    "",
+    "/index.html",
+    "  Cache-Control: public, max-age=0, must-revalidate",
+    "",
+    "/market.json",
+    "  Cache-Control: public, max-age=0, must-revalidate",
+    "",
+    "/app.js",
+    "  Cache-Control: public, max-age=3600",
+    "",
+    "/styles.css",
+    "  Cache-Control: public, max-age=3600",
     "",
   ].join("\n"),
 );

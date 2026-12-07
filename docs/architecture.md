@@ -16,10 +16,10 @@
 | --- | --- | --- |
 | 构建面 | `scripts/build-registry.ts` → `packages/compiler` | 扫描源码、编译、打包、写假 registry |
 | 分发面 | `apps/node` 或 `netlify/functions` → `packages/registry` | 只读 npm registry HTTP 服务 |
-| 技能缓存面 | `packages/pstack-server`（`apps/node --pstack`，或 Netlify 函数 + Netlify Blobs） | 拉取 GitHub 技能、写 unstorage 缓存、提供 pstack 路由；长驻 Node 与 Netlify 定时/请求函数共用同一实现 |
+| 技能缓存面 | `packages/pstack-server`（Netlify Functions + Blobs；`apps/node --pstack` 仅挂载 pstack） | 拉取两个 GitHub 技能源、写 unstorage 缓存、按 `routeBase`/`cacheBase` 提供 `/-/pstack/*` 与 `/-/openspec/*` |
 | 执行面 | `packages/shell` → `dist/mcp.mjs` | 安装后的 stdio MCP 进程 |
 
-构建面与分发面没有共享内存；唯一的交接物是 `registry-data/`。执行面与分发面也没有运行时 RPC；普通 MCP 下载完成后完全在本地运行。`pstack-skills` 是唯一例外：它通过 HTTP 与技能缓存面同步 manifest 和 blob，不直接访问 GitHub。
+构建面与分发面没有共享内存；唯一的交接物是 `registry-data/`。执行面与分发面也没有运行时 RPC；普通 MCP 下载完成后完全在本地运行。`pstack-skills` 与 `openspec` 是例外：它们通过 HTTP 与技能缓存面同步 manifest 和 blob，不直接访问 GitHub。
 
 ```mermaid
 flowchart TB
@@ -34,10 +34,10 @@ flowchart TB
   subgraph Serve
     G --> H[registry handler]
     H --> I[node:http adapter]
-    I --> P[pstack server]
+    I --> P[技能缓存服务<br/>/-/pstack + /-/openspec]
     N[Netlify function] --> H
     N --> P
-    P --> S[(unstorage / Blobs)]
+    P --> S[(unstorage / Blobs<br/>pstack:v1 + openspec:v1)]
   end
   subgraph Run
     I --> J[npm/npx]
@@ -53,14 +53,14 @@ flowchart TB
 
 1. 提供 `defineMcp()` / `defineTool()` 的类型和轻量运行时校验。
 2. 定义编译产物 `manifest.json` 与技能 wire format 的公共类型。
-3. 提供 `./skills` 的 manifest 校验和 `./client` 的远程同步层；两者都只依赖 Web 标准 API。
+3. 提供 `./skills` 的 manifest 校验、`./client` 的远程同步层（两者只依赖 Web 标准 API），以及 `./node-cache` 的本地文件缓存（Node-only）。
 
 `src/skills.ts` 定义 `SkillManifest`、`SkillManifestSkill`、`SkillManifestFile` 与 `assertSkillManifest()`。校验在写入任何本地缓存之前完成：检查 schemaVersion、source 字段、`frontmatter.name === name`、`frontmatter.description === description`、文件 digest 形状，以及每个技能必须包含 text 的 `SKILL.md`。
 
-`src/client.ts` 的 `createRemoteSkillSource({ baseUrl, cache, fetch?, revalidateMs? })` 只负责：
+`src/client.ts` 的 `createRemoteSkillSource({ baseUrl, routeBase?, cache, fetch?, revalidateMs? })` 只负责：
 
-- 请求 `/-/pstack/manifest`，有缓存时带 `If-None-Match`，304 直接复用；
-- 按 digest 请求 `/-/pstack/blobs/<hex>`，写入前校验 size 与 sha256；
+- 请求 `<routeBase>/manifest`（默认 `/-/pstack`），有缓存时带 `If-None-Match`，304 直接复用；
+- 按 digest 请求 `<routeBase>/blobs/<hex>`，写入前校验 size 与 sha256；
 - 网络错误或非 2xx 时，有合法缓存就回退。
 
 它不包含 GitHub、tar、YAML 或 unstorage 代码，因此可以安全进入 npx bundle。
@@ -170,20 +170,38 @@ handler 抛错时：
 
 `requiredEnv` 只存名字。shell 永远不打印环境变量值。
 
-## 5. pstack：server 缓存 + client 同步
+## 5. 技能缓存：server 缓存 + client 同步（pstack / openspec）
 
-pstack 不再 vendor 快照，也不再随包发布 `skills.json`。数据流拆成两个包：
+两个技能源都不 vendor 快照，也不随包发布 `skills.json`。数据流拆成 server 与 client
+两类包：
 
 | 包 | 可见性 | 职责 |
 | --- | --- | --- |
-| `@mcp-market/pstack-server` | private workspace | 访问 GitHub、解析技能、写 unstorage 缓存、提供 HTTP 路由 |
-| `@mcp-market/pstack-skills` | npx 包 | 只读取 manifest/blob、维护本地内容寻址缓存、经官方 Skills 扩展发布 |
+| `@mcp-market/pstack-server` | private workspace | 访问 GitHub、解析技能、写 unstorage 缓存、按 `routeBase` 提供 HTTP 路由 |
+| `@mcp-market/pstack-skills` | npx 包 | 同步 `/-/pstack/*`、维护本地内容寻址缓存、经官方 Skills 扩展发布 |
+| `@mcp-market/openspec` | npx 包 | 同步 `/-/openspec/*`、维护本地内容寻址缓存、经官方 Skills 扩展发布 |
 
 ### server
 
-默认源为 repo `cursor/plugins`、ref `main`、path `pstack/skills`、license `MIT`。`createGitHubSkillUpstream()` 用 GitHub commits API 解析 ref（带 ETag，304 直接复用），再用 codeload tarball 拉取该 commit；`buildSnapshotFromArchive()` 只解包 `pstack/skills` 子树，解析每个 `SKILL.md` 的 YAML frontmatter，校验目录名与 `frontmatter.name` 一致、`description` 非空，并按 UTF-8 合法性区分 text/binary、计算 `sha256:<hex>` 与 size。
+`createPstackServer()` 是唯一实现，实例化两次即可服务两个源；差别只在
+`routeBase`、`cacheBase` 和上游配置：
 
-缓存 key 布局（`<base>` 默认 `pstack:v1`）：
+| 源 | routeBase | cacheBase | 上游默认值 |
+| --- | --- | --- | --- |
+| pstack | `/-/pstack` | `pstack:v1` | repo `cursor/plugins`、ref `main`、path `pstack/skills`、license `MIT` |
+| openspec | `/-/openspec` | `openspec:v1` | repo `Fission-AI/OpenSpec`、ref `main`、path `skills`、license `MIT` |
+
+两个实例在 Netlify 上共用同一个 `netlify-blobs` store（`PSTACK_BLOBS_STORE`，默认
+`pstack`），所有 key 都带各自 `cacheBase` 前缀，因此不会互相覆盖。Netlify 上由同一个
+定时函数依次刷新两个源，每个源有独立的 refresh 锁和刷新状态；`apps/node --pstack`
+只创建 pstack 实例，因此本地只挂载 `/-/pstack/*`。
+
+`createGitHubSkillUpstream()` 用 GitHub commits API 解析 ref（带 ETag，304 直接复用），
+再用 codeload tarball 拉取该 commit；`buildSnapshotFromArchive()` 只解包配置的 path
+子树，解析每个 `SKILL.md` 的 YAML frontmatter，校验目录名与 `frontmatter.name` 一致、
+`description` 非空，并按 UTF-8 合法性区分 text/binary、计算 `sha256:<hex>` 与 size。
+
+缓存 key 布局（`<base>` 为该源的 cacheBase）：
 
 ```text
 <base>:refs:<encodeURIComponent(ref)>   -> { commit, etag?, checkedAt }
@@ -202,7 +220,7 @@ pstack 不再 vendor 快照，也不再随包发布 `skills.json`。数据流拆
 ```mermaid
 sequenceDiagram
   participant T as start/interval/HTTP
-  participant S as pstack server
+  participant S as 技能缓存 server
   participant U as GitHub
   participant K as unstorage
   T->>S: refresh()
@@ -229,37 +247,46 @@ sequenceDiagram
   end
 ```
 
-HTTP 路由（挂在 `apps/node` 同一端口，`--pstack` 时启用）：
+HTTP 路由（Netlify 函数同时挂载两个源；`apps/node` 传 `--pstack` 时只挂载 pstack）：
 
 | 方法 | 路径 | 说明 |
 | --- | --- | --- |
-| GET/HEAD | `/-/pstack/manifest` | `ETag` 为 `"<commit>"`，`cache-control: no-cache`；冷启动 503 + `retry-after` |
-| GET/HEAD | `/-/pstack/blobs/<64hex>` | 不可变 blob，`application/octet-stream`，`max-age=31536000, immutable` |
+| GET/HEAD | `/-/pstack/manifest`、`/-/openspec/manifest` | `ETag` 为 `"<commit>"`，`cache-control: no-cache`；冷启动 503 + `retry-after` |
+| GET/HEAD | `/-/pstack/blobs/<64hex>`、`/-/openspec/blobs/<64hex>` | 不可变 blob，`application/octet-stream`，`max-age=31536000, immutable` |
 | POST | `/-/pstack/refresh` | 需要 `Authorization: Bearer <PSTACK_REFRESH_SECRET>`；未配置 secret 时 403；`?force=1` 强制重建 |
-| GET/HEAD | `/-/pstack/health` | 返回 commit、checkedAt、技能/文件数；冷启动 503 |
+| POST | `/-/openspec/refresh` | 当前 Netlify 运行时未给 openspec 注入 refresh secret，固定返回 403；刷新由定时任务与冷缓存预热完成 |
+| GET/HEAD | `/-/pstack/health`、`/-/openspec/health` | 返回 commit、checkedAt、技能/文件数；冷启动 503 |
 
-`refreshIntervalMs` / `PSTACK_REFRESH_INTERVAL_MS` 大于 0 时按间隔刷新；`start()` 总会先跑一次初始 refresh，`ready()` 可供测试等待。
+`refreshIntervalMs` / `PSTACK_REFRESH_INTERVAL_MS` 大于 0 时按间隔刷新；`start()` 总会先跑一次初始 refresh，`ready()` 可供测试等待。周期刷新只在 Node 长驻模式启用，Netlify 使用定时函数。
 
 ### client
 
-`mcps/pstack-skills` 的 `src/index.ts` 只构造 `createRemoteSkillSource()`，`src/cache.ts` 实现文件缓存：
+`mcps/pstack-skills` 与 `mcps/openspec` 的 `src/index.ts` 都只构造
+`createRemoteSkillSource()`；`packages/sdk/src/node-cache.ts` 的
+`createFileSkillCache()` 实现文件缓存：
 
 ```text
-<PSTACK_CACHE_DIR>/v1/manifest.json       -> { etag, manifest }
-<PSTACK_CACHE_DIR>/v1/blobs/<sha256-hex>  -> raw bytes
+<CACHE_ROOT>/v1/manifest.json       -> { etag, manifest }
+<CACHE_ROOT>/v1/blobs/<sha256-hex>  -> raw bytes
 ```
 
-缓存目录优先级：`PSTACK_CACHE_DIR` → `XDG_CACHE_HOME/mcp-market/pstack-skills` → `~/.cache/mcp-market/pstack-skills`。manifest 写入与 blob 写入都走临时文件 + rename，避免并发 MCP 进程读到半截文件；blob 读取时再次校验 sha256，损坏文件会被删除并重新下载。
+| 客户端 | 环境变量 | 默认缓存目录 | routeBase |
+| --- | --- | --- | --- |
+| `pstack-skills` | `PSTACK_CACHE_DIR` | `~/.cache/mcp-market/pstack-skills` | `/-/pstack` |
+| `openspec` | `OPENSPEC_CACHE_DIR` | `~/.cache/mcp-market/openspec-skills` | `/-/openspec` |
+
+缓存目录优先级：对应源的 `*_CACHE_DIR` →
+`XDG_CACHE_HOME/mcp-market/<namespace>` → `~/.cache/mcp-market/<namespace>`。manifest
+写入与 blob 写入都走临时文件 + rename，避免并发 MCP 进程读到半截文件；blob 读取时
+再次校验 sha256，损坏文件会被删除并重新下载。
 
 client 侧行为：
 
 - `revalidateMs` 默认 0：每次操作都发条件请求，304 时复用缓存；设为正数可在该时间窗口内跳过请求；
 - manifest 304 复用缓存；网络异常/非 2xx 且缓存合法时回退；
 - blob 命中本地 digest 后不再请求；下载后校验 size 和 sha256，失败不写缓存；
-- `PSTACK_SERVER_URL` 是必需环境变量，缺少时 shell 退出；
-- 不包含 server-only 代码，包内只有 `dist/shell.mjs`、`dist/mcp.mjs`、`dist/manifest.json` 与上游 `LICENSE`。
-
-上游 MIT `LICENSE` 仍随包发布，生成包的 `package.json` 保留 `license: MIT`。
+- `PSTACK_SERVER_URL` / `OPENSPEC_SERVER_URL` 是对应客户端的必需环境变量，缺少时 shell 退出；
+- 不包含 server-only 代码，两个包内都只有 `dist/shell.mjs`、`dist/mcp.mjs`、`dist/manifest.json`；`pstack-skills` 额外带上游 MIT `LICENSE`，`openspec` 不带任何上游技能或许可证副本。
 
 ## 6. 假 registry
 
@@ -339,16 +366,18 @@ packument 响应头：`application/json; charset=utf-8`、`Cache-Control: no-cac
 - unit registry：GET/HEAD、编码、404/405、audit、origin 重写、路径穿越。
 - unit shell：官方 client 连接编译后的 `shell.mjs`，完成 initialize/list/call；缺失 env、manifest 与定义不一致时退出。
 - unit pstack-skills：用假 upstream + memory storage 启动真实 pstack server，构建并运行编译后的 npx 包；验证 2 个技能、文本/二进制读取、`If-None-Match` → 304、本地 manifest/blob 落盘和 MIT license。
-- unit pstack-server：冷启动 503、refresh 成功/notModified/up-to-date/force/locked、ETag 与条件请求、HEAD、blob、Bearer 鉴权、缓存 key 布局、commit 不一致保护。
-- unit sdk-client：首次 200、`revalidateMs=0` 二次 304、长 TTL 不请求、网络回退、非法 manifest 不落盘、blob size/digest 校验、缓存命中不请求、baseUrl 去尾斜杠。
+- unit openspec：构建真实 npx 包，验证 `OPENSPEC_SERVER_URL`、skills-only、不含 `SKILL.md`/`assets`/上游 LICENSE，bundle 包含 `/-/openspec` 且不含 GitHub/unstorage 代码。
+- unit pstack-server：冷启动 503、refresh 成功/notModified/up-to-date/force/locked、ETag 与条件请求、HEAD、blob、Bearer 鉴权、缓存 key 布局、`routeBase`、commit 不一致保护。
+- unit sdk-client：首次 200、`revalidateMs=0` 二次 304、长 TTL 不请求、网络回退、非法 manifest 不落盘、blob size/digest 校验、缓存命中不请求、baseUrl 去尾斜杠、自定义 `routeBase`。
 - unit package purity：client bundle 不含 GitHub/unstorage/pstack-server 标记，tarball 不含 `node_modules` 或 server 源码。
+- unit netlify dispatch：`/-/pstack` 与 `/-/openspec` 前缀分别进入对应 handler，`/market.json` 仍交给 registry。
 - e2e：真实 `npx` + 真实 `npm install`；pstack 子进程通过 HTTP 从本地 pstack server 同步技能，第二次在 registry 关闭后运行已安装 bin。
 
 E2E 不读取全局 npm 配置：临时 `.npmrc`、临时 cache、临时 userconfig，scope 指向 `127.0.0.1:<port>`。
 
 ## 9. 阶段边界
 
-已实现：core 链路、echo、pstack server/client 拆分、真实 npm/npx E2E。
+已实现：core 链路、echo、pstack/openspec 双源技能缓存、真实 npm/npx E2E。
 
 未实现：
 

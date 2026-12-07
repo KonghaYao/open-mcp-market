@@ -6,7 +6,8 @@
   "exports": {
     ".": "./src/index.ts",
     "./skills": "./src/skills.ts",
-    "./client": "./src/client.ts"
+    "./client": "./src/client.ts",
+    "./node-cache": "./src/node-cache.ts"
   },
   "dependencies": {
     "zod": "^4.6.7"

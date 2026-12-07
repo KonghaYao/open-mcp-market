@@ -5,9 +5,18 @@ import { dirname, join } from "node:path";
 import type {
   CachedSkillManifest,
   SkillManifestCache,
-} from "@mcp-market/sdk/client";
+} from "./client.js";
 
 const CACHE_VERSION = "v1";
+
+export interface FileSkillCacheOptions {
+  /** Directory name under `mcp-market`, e.g. `openspec-skills`. */
+  namespace: string;
+  /** Environment variable that overrides the cache root. */
+  envVar?: string;
+  /** Explicit cache root; takes precedence over the environment. */
+  root?: string;
+}
 
 function digestHex(digest: string): string {
   const match = /^sha256:([0-9a-f]{64})$/.exec(digest);
@@ -15,12 +24,14 @@ function digestHex(digest: string): string {
   return match[1]!;
 }
 
-function defaultCacheRoot(): string {
-  const configured = process.env.PSTACK_CACHE_DIR;
+function defaultCacheRoot(options: FileSkillCacheOptions): string {
+  if (options.root) return options.root;
+  const configured =
+    options.envVar === undefined ? undefined : process.env[options.envVar];
   if (configured) return configured;
   const xdg = process.env.XDG_CACHE_HOME;
-  if (xdg) return join(xdg, "mcp-market", "pstack-skills");
-  return join(homedir(), ".cache", "mcp-market", "pstack-skills");
+  if (xdg) return join(xdg, "mcp-market", options.namespace);
+  return join(homedir(), ".cache", "mcp-market", options.namespace);
 }
 
 async function atomicWrite(path: string, data: string | Uint8Array): Promise<void> {
@@ -44,11 +55,15 @@ async function atomicWrite(path: string, data: string | Uint8Array): Promise<voi
  * Blobs are content-addressed and verified by the sync client before being
  * written. Atomic renames keep concurrent MCP processes from observing a
  * partially written file.
+ *
+ * The cache root resolves to `options.root`, then `process.env[envVar]`, then
+ * `$XDG_CACHE_HOME/mcp-market/<namespace>`, then
+ * `~/.cache/mcp-market/<namespace>`.
  */
 export function createFileSkillCache(
-  root = defaultCacheRoot(),
+  options: FileSkillCacheOptions,
 ): SkillManifestCache {
-  const base = join(root, CACHE_VERSION);
+  const base = join(defaultCacheRoot(options), CACHE_VERSION);
   const manifestPath = join(base, "manifest.json");
   const blobsDir = join(base, "blobs");
 

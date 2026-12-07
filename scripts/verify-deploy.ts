@@ -3,22 +3,23 @@ import { readdir, readFile } from "node:fs/promises";
 import { join } from "node:path";
 
 /**
- * Post-deploy smoke test for the Netlify registry and pstack cache.
+ * Post-deploy smoke test for the Netlify registry, the two skills cache
+ * sources, and the static market page.
  *
- *   pnpm verify:deploy https://<site>.netlify.app [@scope/pkg ...]
+ *   pnpm verify:deploy https://<site>.netlify.app [--no-pstack] [--no-openspec]
+ *     [--no-market] [@scope/pkg ...]
  *
  * Checks both scoped packument spellings, the rewritten tarball URL, the
- * static tarball (content type, cache header, gzip magic), and the pstack
- * manifest/blob endpoints (warmup, ETag revalidation, digest).
+ * static tarball (content type, cache header, gzip magic), both skills
+ * manifests/blobs (warmup, ETag revalidation, digest), and the market page.
  */
 
 const args = process.argv.slice(2);
 const baseArg = args.find((arg) => !arg.startsWith("--"));
 const baseUrl = (baseArg ?? "").replace(/\/+$/, "");
-const checkPstack = !args.includes("--no-pstack");
 if (!baseUrl) {
   console.error(
-    "usage: pnpm verify:deploy https://<site>.netlify.app [--no-pstack] [@scope/pkg ...]",
+    "usage: pnpm verify:deploy https://<site>.netlify.app [--no-pstack] [--no-openspec] [--no-market] [@scope/pkg ...]",
   );
   process.exit(2);
 }
@@ -191,9 +192,10 @@ for (const name of names) {
   }
 }
 
-async function fetchPstack(
+async function fetchWithRetry(
   url: string,
-  init: RequestInit = {},
+  init: RequestInit,
+  label: string,
 ): Promise<Response | undefined> {
   for (let attempt = 0; attempt < 20; attempt += 1) {
     try {
@@ -212,7 +214,7 @@ async function fetchPstack(
     } catch (error) {
       if (attempt === 19) {
         fail(
-          "pstack manifest",
+          `${label} manifest`,
           error instanceof Error ? error.message : String(error),
         );
         return undefined;
@@ -224,7 +226,7 @@ async function fetchPstack(
 }
 
 interface DeployManifest {
-  source?: { commit?: string; repo?: string; path?: string };
+  source?: { commit?: string; repo?: string; path?: string; license?: string };
   skills?: Array<{
     name?: string;
     files?: Array<{
@@ -237,93 +239,200 @@ interface DeployManifest {
   }>;
 }
 
-if (checkPstack) {
-  console.log("\npstack:");
-  const manifestResponse = await fetchPstack(`${baseUrl}/-/pstack/manifest`);
-  if (manifestResponse) {
-    if (!manifestResponse.ok) {
-      fail("pstack manifest", `HTTP ${manifestResponse.status}`);
+interface SkillSourceCheck {
+  key: string;
+  routeBase: string;
+  repo: string;
+  minSkills: number;
+}
+
+const skillSources: SkillSourceCheck[] = [
+  {
+    key: "pstack",
+    routeBase: "/-/pstack",
+    repo: "cursor/plugins",
+    minSkills: 1,
+  },
+  {
+    key: "openspec",
+    routeBase: "/-/openspec",
+    repo: "Fission-AI/OpenSpec",
+    minSkills: 12,
+  },
+].filter((source) => !args.includes(`--no-${source.key}`));
+
+for (const source of skillSources) {
+  console.log(`\n${source.key}:`);
+  const label = source.key;
+  const manifestResponse = await fetchWithRetry(
+    `${baseUrl}${source.routeBase}/manifest`,
+    {},
+    label,
+  );
+  if (!manifestResponse) continue;
+  if (!manifestResponse.ok) {
+    fail(`${label} manifest`, `HTTP ${manifestResponse.status}`);
+    continue;
+  }
+
+  const manifest = (await manifestResponse.json()) as DeployManifest;
+  const commit = manifest.source?.commit ?? "";
+  const skills = manifest.skills ?? [];
+  if (skills.length < source.minSkills) {
+    fail(
+      `${label} manifest`,
+      `${skills.length} skills, expected at least ${source.minSkills}`,
+    );
+  } else {
+    pass(
+      `${label} manifest`,
+      `${skills.length} skills, commit ${commit.slice(0, 7)}`,
+    );
+  }
+  if (manifest.source?.repo !== source.repo) {
+    fail(
+      `${label} source`,
+      `repo is ${manifest.source?.repo ?? "(missing)"}, expected ${source.repo}`,
+    );
+  } else {
+    pass(`${label} source`, manifest.source.repo);
+  }
+
+  const etag = manifestResponse.headers.get("etag");
+  if (!etag) {
+    fail(`${label} etag`, "missing");
+  } else {
+    const conditional = await fetch(
+      `${baseUrl}${source.routeBase}/manifest`,
+      {
+        headers: { "if-none-match": etag },
+        signal: AbortSignal.timeout(30_000),
+      },
+    );
+    if (conditional.status === 304) {
+      pass(`${label} conditional`, "304");
     } else {
-      const manifest = (await manifestResponse.json()) as DeployManifest;
-      const commit = manifest.source?.commit ?? "";
-      const skills = manifest.skills ?? [];
-      if (skills.length === 0) {
-        fail("pstack manifest", "no skills");
-      } else {
-        pass(
-          "pstack manifest",
-          `${skills.length} skills, commit ${commit.slice(0, 7)}`,
-        );
-      }
+      fail(`${label} conditional`, `HTTP ${conditional.status}`);
+    }
+  }
 
-      const etag = manifestResponse.headers.get("etag");
-      if (!etag) {
-        fail("pstack etag", "missing");
+  const file =
+    skills[0]?.files?.find((entry) => entry.path === "SKILL.md") ??
+    skills[0]?.files?.[0];
+  if (!file?.digest?.startsWith("sha256:") || typeof file.size !== "number") {
+    fail(`${label} blob`, "first skill has no valid SKILL.md digest");
+  } else {
+    const blobUrl = `${baseUrl}${source.routeBase}/blobs/${file.digest.slice("sha256:".length)}`;
+    const blobResponse = await fetch(blobUrl, {
+      signal: AbortSignal.timeout(60_000),
+    }).catch((error: unknown) => {
+      fail(
+        `${label} blob`,
+        error instanceof Error ? error.message : String(error),
+      );
+      return undefined;
+    });
+    if (blobResponse) {
+      if (!blobResponse.ok) {
+        fail(`${label} blob`, `HTTP ${blobResponse.status}`);
       } else {
-        const conditional = await fetch(`${baseUrl}/-/pstack/manifest`, {
-          headers: { "if-none-match": etag },
-          signal: AbortSignal.timeout(30_000),
-        });
-        if (conditional.status === 304) {
-          pass("pstack conditional", "304");
+        const bytes = Buffer.from(await blobResponse.arrayBuffer());
+        const type = blobResponse.headers.get("content-type") ?? "";
+        const hex = createHash("sha256").update(bytes).digest("hex");
+        if (bytes.byteLength !== file.size) {
+          fail(`${label} blob size`, `${bytes.byteLength} !== ${file.size}`);
+        } else if (`sha256:${hex}` !== file.digest) {
+          fail(`${label} blob digest`, "sha256 mismatch");
+        } else if (!type.includes("application/octet-stream")) {
+          fail(`${label} blob content-type`, type || "(missing)");
         } else {
-          fail("pstack conditional", `HTTP ${conditional.status}`);
-        }
-      }
-
-      const file = skills[0]?.files?.find((entry) => entry.path === "SKILL.md") ??
-        skills[0]?.files?.[0];
-      if (!file?.digest?.startsWith("sha256:") || typeof file.size !== "number") {
-        fail("pstack blob", "first skill has no valid SKILL.md digest");
-      } else {
-        const blobUrl = `${baseUrl}/-/pstack/blobs/${file.digest.slice("sha256:".length)}`;
-        const blobResponse = await fetch(blobUrl, {
-          signal: AbortSignal.timeout(60_000),
-        }).catch((error: unknown) => {
-          fail(
-            "pstack blob",
-            error instanceof Error ? error.message : String(error),
+          pass(
+            `${label} blob`,
+            `${skills[0]?.name}/${file.path} ${bytes.byteLength} bytes`,
           );
-          return undefined;
-        });
-        if (blobResponse) {
-          if (!blobResponse.ok) {
-            fail("pstack blob", `HTTP ${blobResponse.status}`);
-          } else {
-            const bytes = Buffer.from(await blobResponse.arrayBuffer());
-            const type = blobResponse.headers.get("content-type") ?? "";
-            const hex = createHash("sha256").update(bytes).digest("hex");
-            if (bytes.byteLength !== file.size) {
-              fail(
-                "pstack blob size",
-                `${bytes.byteLength} !== ${file.size}`,
-              );
-            } else if (`sha256:${hex}` !== file.digest) {
-              fail("pstack blob digest", "sha256 mismatch");
-            } else if (!type.includes("application/octet-stream")) {
-              fail("pstack blob content-type", type || "(missing)");
-            } else {
-              pass(
-                "pstack blob",
-                `${skills[0]?.name}/${file.path} ${bytes.byteLength} bytes`,
-              );
-            }
-          }
         }
       }
     }
   }
 
-  const health = await fetch(`${baseUrl}/-/pstack/health`, {
+  const health = await fetch(`${baseUrl}${source.routeBase}/health`, {
     signal: AbortSignal.timeout(30_000),
   }).catch(() => undefined);
   if (!health) {
-    fail("pstack health", "request failed");
+    fail(`${label} health`, "request failed");
   } else if (!health.ok) {
-    fail("pstack health", `HTTP ${health.status}`);
+    fail(`${label} health`, `HTTP ${health.status}`);
   } else {
-    const body = (await health.json()) as { skills?: number; files?: number };
-    pass("pstack health", `${body.skills ?? "?"} skills, ${body.files ?? "?"} files`);
+    const body = (await health.json()) as {
+      skills?: number;
+      files?: number;
+      refresh?: { stage?: string; checkedAt?: string };
+    };
+    pass(
+      `${label} health`,
+      `${body.skills ?? "?"} skills, ${body.files ?? "?"} files` +
+        (body.refresh?.stage ? `, refresh ${body.refresh.stage}` : ""),
+    );
+  }
+}
+
+if (!args.includes("--no-market")) {
+  console.log("\nmarket:");
+  const index = await fetch(`${baseUrl}/`, {
+    signal: AbortSignal.timeout(30_000),
+  }).catch(() => undefined);
+  if (!index) {
+    fail("market index", "request failed");
+  } else if (!index.ok) {
+    fail("market index", `HTTP ${index.status}`);
+  } else {
+    const html = await index.text();
+    if (!html.includes('id="app"') || !html.includes("/app.js")) {
+      fail("market index", "does not look like the market shell");
+    } else {
+      pass("market index", `${Buffer.byteLength(html)} bytes`);
+    }
+  }
+
+  const market = await fetch(`${baseUrl}/market.json`, {
+    signal: AbortSignal.timeout(30_000),
+  }).catch(() => undefined);
+  if (!market) {
+    fail("market.json", "request failed");
+  } else if (!market.ok) {
+    fail("market.json", `HTTP ${market.status}`);
+  } else {
+    const body = (await market.json()) as {
+      packages?: Array<{
+        id?: string;
+        hasSkills?: boolean;
+        requiredEnv?: string[];
+        links?: { source?: string };
+      }>;
+    };
+    const openspec = body.packages?.find((pkg) => pkg.id === "openspec");
+    if (!openspec) {
+      fail("market.json openspec", "package is missing");
+    } else if (openspec.hasSkills !== true) {
+      fail("market.json openspec", "hasSkills is not true");
+    } else if (!openspec.requiredEnv?.includes("OPENSPEC_SERVER_URL")) {
+      fail("market.json openspec", "OPENSPEC_SERVER_URL is missing");
+    } else if (!openspec.links?.source?.includes("Fission-AI/OpenSpec")) {
+      fail("market.json openspec", "source link is missing");
+    } else {
+      pass("market.json", `${body.packages?.length ?? 0} packages`);
+    }
+  }
+
+  const app = await fetch(`${baseUrl}/app.js`, {
+    signal: AbortSignal.timeout(30_000),
+  }).catch(() => undefined);
+  if (!app) {
+    fail("market app.js", "request failed");
+  } else if (!app.ok) {
+    fail("market app.js", `HTTP ${app.status}`);
+  } else {
+    pass("market app.js", `${app.headers.get("content-type") ?? "unknown"}`);
   }
 }
 

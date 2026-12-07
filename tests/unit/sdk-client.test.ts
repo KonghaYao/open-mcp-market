@@ -281,4 +281,44 @@ describe("remote skill source", () => {
       "http://127.0.0.1:9999/-/pstack/manifest",
     );
   });
+
+  it("自定义 routeBase 用于 manifest 与 blob，并规范化末尾斜杠", async () => {
+    const { manifest } = buildTestManifest();
+    const file = manifest.skills[0]!.files.find(
+      (candidate) => candidate.kind === "binary",
+    )!;
+    const hex = file.digest.slice("sha256:".length);
+    const { fetchImpl, requests } = stubFetch((url) => {
+      if (url.endsWith("/-/openspec/manifest")) {
+        return jsonResponse(manifest, ETAG);
+      }
+      if (url.endsWith(`/-/openspec/blobs/${hex}`)) {
+        return new Response(BINARY_BYTES, { status: 200 });
+      }
+      throw new Error(`unexpected URL ${url}`);
+    });
+    const source = createRemoteSkillSource({
+      baseUrl: "http://skills.test",
+      routeBase: "/-/openspec/",
+      cache: new MemorySkillCache(),
+      fetch: fetchImpl,
+      revalidateMs: 60_000,
+    });
+
+    const listing = await source.list({}, { env: {} });
+    expect(listing.skills).toHaveLength(2);
+
+    const content = await source.read(file.uri, { env: {} });
+    expect(content && "bytes" in content).toBe(true);
+    if (!content || !("bytes" in content)) throw new Error("expected bytes");
+    expect(content.bytes).toEqual(BINARY_BYTES);
+
+    expect(requests.map((request) => request.url)).toEqual([
+      "http://skills.test/-/openspec/manifest",
+      `http://skills.test/-/openspec/blobs/${hex}`,
+    ]);
+    expect(
+      requests.some((request) => request.url.includes("/-/pstack/")),
+    ).toBe(false);
+  });
 });

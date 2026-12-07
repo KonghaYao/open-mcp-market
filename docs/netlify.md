@@ -3,8 +3,9 @@
 同一个站点承载两个运行面：
 
 - **npm registry**：packument 与 tarball；
-- **pstack 技能缓存**：manifest 与 blob 路由。数据写在 Netlify Blobs 里，由定时函数
-  从 GitHub 刷新，因此 pstack 不再需要单独的长驻 Node 服务。
+- **技能缓存**：`/-/pstack/*` 与 `/-/openspec/*` 的 manifest 与 blob 路由。两个源
+  共用同一个 Netlify Blobs store，但用不同 `cacheBase` 前缀隔离；由同一个定时函数
+  从 GitHub 刷新，因此不需要单独的长驻 Node 服务。
 
 ## 站点配置
 
@@ -33,7 +34,10 @@
 | 入口 | 产物 | 配置 |
 | --- | --- | --- |
 | `netlify/server.ts` | `netlify/functions/api.mjs` | `path: "/*"`、`preferStatic: true` |
-| `netlify/refresh-pstack.ts` | `netlify/functions/pstack-refresh.mjs` | `schedule: "0 0 * * *"`（UTC，每天一次） |
+| `netlify/refresh-pstack.ts` | `netlify/functions/pstack-refresh.mjs` | `schedule: "0 0 * * *"`（UTC，每天一次，刷新 pstack 与 openspec） |
+
+定时函数一次运行依次刷新两个源；某个源失败不会阻止另一个源，函数会在两次尝试后
+汇总并抛出错误，让 Netlify 记录本次定时任务失败。
 
 函数名刻意不复用旧名字（例如 `registry`）。Netlify 曾出现按函数名复用旧构建产物的问题，
 改名后重新发布即可绕开；构建脚本也会先清掉 `netlify/functions/*.mjs`，避免热构建目录
@@ -53,45 +57,59 @@
 `ERR_MODULE_NOT_FOUND`（本地用 `@netlify/zip-it-and-ship-it` 可以复现：未关闭时归档内
 是 10 KB 的源码副本，关闭后是与磁盘产物 sha256 一致的完整 bundle）。
 
-Netlify 不允许两个函数的 `path` 重叠，所以 pstack 路由没有单独的函数：主函数内部
-按路径分发，`/-/pstack` 与 `/-/pstack/*` 交给 pstack handler，其余交给 registry。
+Netlify 不允许两个函数的 `path` 重叠，所以技能缓存路由没有单独的函数：主函数内部
+按路径分发，`/-/pstack`、`/-/openspec` 前缀分别交给对应 handler，其余交给 registry。
 tarball 通过 `config.preferStatic = true` 由 CDN 直接返回，不进入函数。
 `included_files` 只包含 `registry-data/**`，供函数读取 packument；冷启动不会扫描
-仓库其他目录。
+仓库其他目录。静态市场页 `web/` 也随发布目录部署，读取 `/market.json`、两个源的
+manifest、`/-/pstack/health` 与按源的 blob 路由。
 
-## pstack 数据面
+## 技能缓存数据面（pstack / openspec）
 
-`@mcp-market/pstack-server` 在 Netlify 上使用
-`unstorage` 的 `netlify-blobs` driver：
+`@mcp-market/pstack-server` 在 Netlify 上使用 `unstorage` 的 `netlify-blobs` driver，
+并用两个 `createPstackServer` 实例服务两个源：
 
-- store 名默认 `pstack`（`PSTACK_BLOBS_STORE`），缓存前缀默认 `pstack:v1`
-  （`PSTACK_CACHE_BASE`）；两者都要与线上现状保持一致，改动等于换一份空缓存。
+| 源 | routeBase | cacheBase | 上游默认值 |
+| --- | --- | --- | --- |
+| pstack | `/-/pstack` | `pstack:v1` | repo `cursor/plugins`、ref `main`、path `pstack/skills`、license `MIT` |
+| openspec | `/-/openspec` | `openspec:v1` | repo `Fission-AI/OpenSpec`、ref `main`、path `skills`、license `MIT` |
+
+- store 名默认 `pstack`（`PSTACK_BLOBS_STORE`），两个源共用；缓存前缀分别默认
+  `pstack:v1`（`PSTACK_CACHE_BASE`）与 `openspec:v1`（`OPENSPEC_CACHE_BASE`）。
+  这些值都要与线上现状保持一致，改动等于换一份空缓存。
 - blob 按 `sha256` 内容寻址、不可变；manifest 在所有 blob 写完后才写，ref 指针最后
-  更新，所以读请求不会看到半个 commit。
-- 定时函数每天 UTC 00:00 运行一次。它先带 ETag 请求 GitHub commit API，上游未变化
-  时直接返回，不下载 tarball；只有 commit 变化才重建快照。
-- 冷缓存时，第一次 `GET /-/pstack/manifest` 会触发一次有预算的同步刷新
-  （`PSTACK_NETLIFY_WARMUP_MS`，默认 8 秒），成功后直接返回 manifest。若预算内没
-  完成，函数返回 503 + `retry-after`，客户端重试即可：已写入的 blob 会被跳过，
-  重试只补剩余部分。
-- refresh 锁默认 30 秒（`PSTACK_LOCK_TTL_MS`）。Netlify 同步函数有执行时长上限，
-  被平台终止的刷新不会占着锁等满 5 分钟。
-- 定时函数每次运行都会把 `start` / `done` / `error` 写入 Blobs；`/-/pstack/health`
-  的 `refresh` 字段返回这条记录。Netlify 的定时函数不能通过 URL 手动调用，这个字段
-  是判断 cron 是否真的触发、以及失败原因的主要外部信号。
+  更新，所以读请求不会看到半个 commit。两个源的 key 都带各自前缀，不会互相覆盖。
+- 定时函数每天 UTC 00:00 运行一次，依次刷新两个源。每个源先带 ETag 请求 GitHub
+  commit API，上游未变化时直接返回，不下载 tarball；只有 commit 变化才重建快照。
+- 冷缓存时，第一次 `GET /-/pstack/manifest` 或 `GET /-/openspec/manifest` 会触发
+  一次有预算的同步刷新（`PSTACK_NETLIFY_WARMUP_MS` / `OPENSPEC_NETLIFY_WARMUP_MS`，
+  默认 8 秒），成功后直接返回 manifest。若预算内没完成，函数返回 503 +
+  `retry-after`，客户端重试即可：已写入的 blob 会被跳过，重试只补剩余部分。
+- refresh 锁默认 30 秒（`PSTACK_LOCK_TTL_MS` / `OPENSPEC_LOCK_TTL_MS`）。Netlify
+  同步函数有执行时长上限，被平台终止的刷新不会占着锁等满 5 分钟。
+- 定时函数每次运行都会为每个源把 `start` / `done` / `error` 写入
+  `<cacheBase>:refresh-status`；对应 health 的 `refresh` 字段返回这条记录。Netlify
+  的定时函数不能通过 URL 手动调用，这个字段是判断 cron 是否真的触发、以及失败原因
+  的主要外部信号。
 - Netlify Blobs 跨部署持久化，所以第一次预热之后，后续部署不需要重新上传全部技能
   文件；`registry-data/` 则相反，不跨部署保留。
-- 手动刷新：`POST /-/pstack/refresh`，设置 `PSTACK_REFRESH_SECRET` 后需要
-  `Authorization: Bearer <secret>`；`?force=1` 会忽略 commit 未变化的快速路径。
+- 手动刷新：`POST /-/pstack/refresh` 与 `POST /-/openspec/refresh`，对应设置
+  `PSTACK_REFRESH_SECRET` / `OPENSPEC_REFRESH_SECRET` 后需要
+  `Authorization: Bearer <secret>`；未设置时该路由固定返回 403。
+  `?force=1` 会忽略 commit 未变化的快速路径。
 
-pstack 路由：
+技能缓存路由：
 
 | 路由 | 说明 |
 | --- | --- |
-| `GET /-/pstack/manifest` | 技能 manifest，`ETag` 为 commit；支持 `If-None-Match` → 304 |
-| `GET /-/pstack/blobs/<sha256>` | 单个技能文件，immutable |
+| `GET /-/pstack/manifest` | pstack 技能 manifest，`ETag` 为 commit；支持 `If-None-Match` → 304 |
+| `GET /-/openspec/manifest` | OpenSpec 技能 manifest，`ETag` 为 commit；支持 `If-None-Match` → 304 |
+| `GET /-/pstack/blobs/<sha256>` | pstack 的单个技能文件，immutable |
+| `GET /-/openspec/blobs/<sha256>` | OpenSpec 的单个技能文件，immutable |
 | `GET /-/pstack/health` | `status`、commit、技能数、文件数、最近一次定时刷新（`refresh`）；冷缓存返回 503 |
+| `GET /-/openspec/health` | 同 pstack，返回 OpenSpec 源的对应字段 |
 | `POST /-/pstack/refresh` | 配置 secret 后可用 |
+| `POST /-/openspec/refresh` | 未配置 secret，返回 403 |
 
 ## 环境变量
 
@@ -102,13 +120,27 @@ registry：
   域名且希望 tarball 固定走该域名时才需要设置。
 - `MCP_REGISTRY_DATA`：registry 数据目录，默认 `/var/task/registry-data`。
 
-pstack（都有默认值，通常不需要设置）：
+技能缓存（都有默认值，通常不需要设置）。
+
+pstack：
 
 - `PSTACK_REPO`、`PSTACK_REF`、`PSTACK_PATH`、`PSTACK_LICENSE`：上游来源。
-- `PSTACK_BLOBS_STORE`、`PSTACK_CACHE_BASE`：Blobs store 与 key 前缀。
+- `PSTACK_CACHE_BASE`：该源的 key 前缀，默认 `pstack:v1`。
 - `PSTACK_NETLIFY_WARMUP_MS`：冷缓存预热预算，默认 `8000`。
 - `PSTACK_LOCK_TTL_MS`：刷新锁 TTL，默认 `30000`。
 - `PSTACK_REFRESH_SECRET`：启用 `POST /-/pstack/refresh`。
+
+openspec：
+
+- `OPENSPEC_REPO`、`OPENSPEC_REF`、`OPENSPEC_PATH`、`OPENSPEC_LICENSE`：上游来源。
+- `OPENSPEC_CACHE_BASE`：该源的 key 前缀，默认 `openspec:v1`。
+- `OPENSPEC_NETLIFY_WARMUP_MS`：冷缓存预热预算，默认 `8000`。
+- `OPENSPEC_LOCK_TTL_MS`：刷新锁 TTL，默认 `30000`。
+
+两个源共用：
+
+- `PSTACK_BLOBS_STORE`：Netlify Blobs store 名，默认 `pstack`；pstack 与 openspec
+  的数据都存在这个 store 里，靠 cacheBase 前缀区分。
 - `GITHUB_TOKEN`：避免 GitHub API 限流，也用于 tarball 下载。
 
 `@netlify/blobs` 在函数运行时由 Netlify 注入的上下文自动配置，不需要显式的
@@ -129,7 +161,7 @@ npx netlify-cli deploy --build --prod
 ## 部署后验证
 
 ```bash
-pnpm verify:deploy https://<site>.netlify.app
+pnpm verify:deploy https://mcp-market.netlify.app
 ```
 
 脚本会检查 registry：
@@ -140,36 +172,62 @@ pnpm verify:deploy https://<site>.netlify.app
 - tarball 下载内容以 gzip magic（`1f 8b`）开头；
 - 提示 `cache-control` 是否包含 `immutable`（缺失只告警）。
 
-以及 pstack：
+以及两个技能源：
 
-- manifest 返回 200，且至少包含一个技能；
+- manifest 返回 200，pstack 至少包含一个技能，OpenSpec 至少包含 12 个技能；
+- `source.repo` 分别是 `cursor/plugins` 与 `Fission-AI/OpenSpec`；
 - 带 `If-None-Match` 的重复请求返回 304；
 - 第一个技能的 `SKILL.md` blob 长度与 `sha256` 和 manifest 一致；
-- `/-/pstack/health` 返回 `status: "ok"`。
+- `/-/pstack/health` 与 `/-/openspec/health` 返回 `status: "ok"`。
 
-冷缓存时 manifest 会先返回 502/503/504，脚本每 3 秒重试一次，最多 20 次；
-配合“跳过已写入 blob”的续跑逻辑，首次部署也能在重试窗口内完成预热。
+以及市场页：
 
-手动验证 npm 与 pstack：
+- `/` 返回市场页 HTML；
+- `/market.json` 包含 `openspec`，且 `hasSkills: true`、`requiredEnv` 含
+  `OPENSPEC_SERVER_URL`、`links.source` 指向 `Fission-AI/OpenSpec`；
+- `/app.js` 返回 200。
+
+可用 `--no-pstack`、`--no-openspec`、`--no-market` 跳过对应检查。仍然可以手动确认：
 
 ```bash
-npm view @mcp-market/echo --registry=https://<site>.netlify.app/
-curl -s https://<site>.netlify.app/-/pstack/health
+curl -fsS https://mcp-market.netlify.app/-/pstack/manifest > /dev/null
+curl -fsS https://mcp-market.netlify.app/-/openspec/manifest > /dev/null
+curl -fsS https://mcp-market.netlify.app/-/pstack/health
+curl -fsS https://mcp-market.netlify.app/-/openspec/health
+curl -fsS https://mcp-market.netlify.app/market.json > /dev/null
+curl -fsS https://mcp-market.netlify.app/ > /dev/null
+```
+
+预期两个 manifest 都返回 200 且 `skills` 非空；两个 health 都返回
+`status: "ok"`，定时任务运行过后还会带 `refresh` 字段；`market.json` 包含
+`packages`；`/` 返回市场页 HTML。技能文件预览分别走
+`/-/pstack/blobs/<sha256>` 与 `/-/openspec/blobs/<sha256>`，长度和 digest 应与
+对应 manifest 一致。
+
+冷缓存时 pstack 的自动检查会先遇到 502/503/504，脚本每 3 秒重试一次，最多 20 次；
+手动检查两个源时也可能看到 503 + `retry-after`，稍等重试即可。配合“跳过已写入
+blob”的续跑逻辑，首次部署也能在重试窗口内完成预热。
+
+手动验证 npm：
+
+```bash
+npm view @mcp-market/echo --registry=https://mcp-market.netlify.app/
 ```
 
 ## 已知限制
 
-- **没有鉴权**：任何人可以读取 registry 与 pstack 数据。不要在 packument 或技能里
+- **没有鉴权**：任何人可以读取 registry 与两个技能源的数据。不要在 packument 或技能里
   放私有内容。
 - **registry 历史版本不跨部署保留**：`registry-data/` 不进 git，每次构建只包含当次
   生成的版本；`dist-tags.latest` 指向当次版本。
 - **`%2f` 依赖 Netlify 透传**：npm 通常请求 `/@scope%2fname`。函数会先
   `decodeURIComponent` 再路由，因此两种写法都能处理；如果 Netlify 边缘层直接拒绝
   编码斜杠，`verify:deploy` 的第一个检查会失败。
-- **函数冷启动**：packument 与 pstack 请求会触发函数；tarball 由 CDN 直接返回，
+- **函数冷启动**：packument 与技能缓存请求会触发函数；tarball 由 CDN 直接返回，
   不进入函数。
-- **定时刷新粒度**：上游 commit 变化后，最迟在下一次每日定时任务（UTC 00:00）写入
-  新快照；需要立即生效时用带 secret 的 `POST /-/pstack/refresh`。
+- **定时刷新粒度**：两个源的上游 commit 变化后，最迟在下一次每日定时任务（UTC 00:00）
+  写入新快照。pstack 需要立即生效时用带 secret 的 `POST /-/pstack/refresh`；
+  openspec 目前没有手动刷新入口。
 - **同步函数超时**：冷缓存预热被限制在 8 秒预算内，其余工作靠后续请求重试完成。
   第一次部署后如果 `verify:deploy` 在重试窗口内仍未通过，看函数日志确认 Blobs 是否
   可达。

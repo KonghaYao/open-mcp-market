@@ -276,4 +276,65 @@ describe("pstack server", () => {
     await new Promise((resolve) => setTimeout(resolve, 5));
     expect(await cache.acquireRefreshLock("second")).toBe(true);
   });
+
+  it("routeBase 可配置且旧路径不再提供 manifest、blob 与 health", async () => {
+    const storage = createMemoryStorage();
+    const upstream = createFakeSkillUpstream();
+    const server = createPstackServer({
+      storage,
+      upstream,
+      ref: TEST_REF,
+      routeBase: "/-/openspec",
+      logger: () => undefined,
+    });
+    await server.refresh();
+
+    const expected = buildTestManifest().manifest;
+    const manifest = await request(server, "/-/openspec/manifest");
+    expect(manifest.status).toBe(200);
+    expect(await manifest.json()).toEqual(expected);
+
+    const file = expected.skills[0]!.files.find(
+      (candidate) => candidate.kind === "binary",
+    )!;
+    const hex = file.digest.slice("sha256:".length);
+    const blob = await request(server, `/-/openspec/blobs/${hex}`);
+    expect(blob.status).toBe(200);
+    expect(new Uint8Array(await blob.arrayBuffer())).toEqual(BINARY_BYTES);
+
+    const health = await request(server, "/-/openspec/health");
+    expect(health.status).toBe(200);
+    expect(await health.json()).toMatchObject({
+      status: "ok",
+      commit: TEST_COMMIT,
+      skills: 2,
+      files: 6,
+    });
+
+    for (const path of [
+      "/-/pstack/manifest",
+      "/-/pstack/health",
+      `/-/pstack/blobs/${hex}`,
+    ]) {
+      const old = await request(server, path);
+      expect(old.status).toBe(404);
+      // 消费 body，避免连接悬挂。
+      await old.arrayBuffer();
+    }
+  });
+
+  it("routeBase 末尾的斜杠会被规范化", async () => {
+    const server = createPstackServer({
+      storage: createMemoryStorage(),
+      upstream: createFakeSkillUpstream(),
+      ref: TEST_REF,
+      routeBase: "/-/openspec/",
+      logger: () => undefined,
+    });
+    await server.refresh();
+
+    const response = await request(server, "/-/openspec/manifest");
+    expect(response.status).toBe(200);
+    await response.arrayBuffer();
+  });
 });

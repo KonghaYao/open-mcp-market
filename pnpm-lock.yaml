@@ -236,6 +236,12 @@ importers:
         specifier: ^4.6.7
         version: 4.6.7
 
+  mcps/openspec:
+    dependencies:
+      '@mcp-market/sdk':
+        specifier: workspace:*
+        version: link:../../packages/sdk
+
   mcps/pstack-skills:
     dependencies:
       '@mcp-market/sdk':
