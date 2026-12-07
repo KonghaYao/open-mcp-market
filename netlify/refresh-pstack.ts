@@ -12,6 +12,4 @@ export default async function refresh(): Promise<Response> {
   });
 }
 
-export const config = {
-  schedule: "* * * * *",
-};
+// The cron expression lives in netlify.toml ([functions."pstack-refresh"]).

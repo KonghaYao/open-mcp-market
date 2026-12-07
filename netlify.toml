@@ -9,3 +9,9 @@
   directory = "netlify/functions"
   node_bundler = "esbuild"
   included_files = ["registry-data/**"]
+
+# The schedule is declared here rather than in the generated bundle: Netlify's
+# static schedule detection is more reliable with toml than with a re-exported
+# config object produced by esbuild.
+[functions."pstack-refresh"]
+  schedule = "* * * * *"
