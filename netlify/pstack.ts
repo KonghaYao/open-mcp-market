@@ -4,6 +4,7 @@ import {
   createGitHubSkillUpstream,
   createPstackServer,
   type PstackServer,
+  type RefreshResult,
 } from "@mcp-market/pstack-server";
 
 /**
@@ -29,18 +30,41 @@ const WARMUP_BUDGET_MS = Number(
 );
 const LOCK_TTL_MS = Number(process.env.PSTACK_LOCK_TTL_MS ?? "30000");
 
+const storage = createStorage({
+  driver: netlifyBlobsDriver({
+    name: STORE_NAME,
+    consistency: "strong",
+  }),
+});
+
+/** Last scheduled refresh attempt, exposed on /-/pstack/health. */
+export const REFRESH_STATUS_KEY = `${CACHE_BASE}:refresh-status`;
+
+export interface PstackRefreshStatus {
+  stage: "start" | "done" | "error";
+  startedAt: string;
+  finishedAt?: string;
+  result?: RefreshResult;
+  error?: string;
+}
+
+export async function recordRefreshStatus(
+  status: PstackRefreshStatus,
+): Promise<void> {
+  await storage.setItem(REFRESH_STATUS_KEY, status);
+}
+
+export async function readRefreshStatus(): Promise<PstackRefreshStatus | null> {
+  return await storage.getItem<PstackRefreshStatus>(REFRESH_STATUS_KEY);
+}
+
 let serverPromise: Promise<PstackServer> | undefined;
 let warmup: Promise<void> | undefined;
 
 function getServer(): Promise<PstackServer> {
   serverPromise ??= Promise.resolve(
     createPstackServer({
-      storage: createStorage({
-        driver: netlifyBlobsDriver({
-          name: STORE_NAME,
-          consistency: "strong",
-        }),
-      }),
+      storage,
       upstream: createGitHubSkillUpstream({
         ...SOURCE,
         ...(process.env.GITHUB_TOKEN ? { token: process.env.GITHUB_TOKEN } : {}),
@@ -77,15 +101,33 @@ async function warmUp(server: PstackServer): Promise<void> {
 export async function handlePstack(request: Request): Promise<Response> {
   const server = await getServer();
   let response = await server.handle(request);
+  const url = new URL(request.url);
 
   // Only the manifest needs a warm cache; blobs are fetched afterwards. A
   // failed warmup still returns 503 with the server's retry-after header.
-  if (
-    response.status === 503 &&
-    new URL(request.url).pathname === "/-/pstack/manifest"
-  ) {
+  if (response.status === 503 && url.pathname === "/-/pstack/manifest") {
     await warmUp(server);
     response = await server.handle(request);
+  }
+
+  // Health reports the last scheduled run so a silent cron failure is visible
+  // from the outside instead of only in the Netlify function logs.
+  if (
+    response.status === 200 &&
+    request.method === "GET" &&
+    url.pathname === "/-/pstack/health"
+  ) {
+    const status = await readRefreshStatus().catch(() => null);
+    if (status) {
+      const body = (await response.json()) as Record<string, unknown>;
+      const text = JSON.stringify({ ...body, refresh: status });
+      const headers = new Headers(response.headers);
+      headers.set(
+        "content-length",
+        String(new TextEncoder().encode(text).byteLength),
+      );
+      return new Response(text, { status: response.status, headers });
+    }
   }
 
   return response;
