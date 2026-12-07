@@ -79,6 +79,11 @@ beforeAll(async () => {
       waitForReady: true,
       cacheDir: join(tempRoot, "pstack-server-cache"),
     },
+    blender: {
+      upstream: createFakeSkillUpstream(),
+      waitForReady: true,
+      cacheDir: join(tempRoot, "blender-server-cache"),
+    },
   });
   registryUrl = `http://127.0.0.1:${server.port}/`;
   // Build after the port is known: remote skill clients bake this origin.
@@ -142,7 +147,11 @@ describe("real npm/npx end-to-end", () => {
   });
 
   it("ships skill clients with a baked service URL and no required environment", async () => {
-    for (const [id, route] of [["openspec", "openspec"], ["pstack-skills", "pstack"]]) {
+    for (const [id, route] of [
+      ["openspec", "openspec"],
+      ["pstack-skills", "pstack"],
+      ["blender-skills", "blender"],
+    ]) {
       const entry = await (await fetch(`${registryUrl}v0.1/servers/io.github.konghayao%2F${id}/versions/latest`)).json() as ServerResponse;
       expect(entry.server.packages![0]!.environmentVariables).toEqual([]);
       expect((await fetch(`${registryUrl}-/${route}/manifest`)).status).toBe(200);

@@ -61,16 +61,17 @@ mcp-market/
 │  │  ├─ src/skills.ts   SkillManifest 类型与校验
 │  │  ├─ src/client.ts   远程 SkillSource（ETag 协商 + blob 缓存）
 │  │  └─ src/node-cache.ts 内容寻址的本地文件缓存（Node-only）
-│  ├─ pstack-server/     两个 GitHub 技能源的缓存服务（unstorage，private）
+│  ├─ pstack-server/     三个 GitHub 技能源的缓存服务（unstorage，private）
 │  ├─ compiler/          扫描、esbuild、npm pack、写 registry-data
 │  ├─ shell/             预打包的 stdio 服务壳
 │  └─ registry/          MCP Registry、npm 分发与文件存储
-├─ apps/node/            node:http 适配器与 CLI（支持 --pstack 和 --openspec）
+├─ apps/node/            node:http 适配器与 CLI（支持 --pstack、--openspec 和 --blender）
 ├─ netlify/              Netlify Functions：registry + 技能缓存适配器
 ├─ netlify.toml          Netlify 构建配置
 ├─ mcps/echo/            最小示例 MCP
 ├─ mcps/pstack-skills/   pstack 技能同步 client
 ├─ mcps/openspec/        OpenSpec 技能同步 client
+├─ mcps/blender-skills/  Blender 技能同步 client
 ├─ scripts/              build-registry.ts / build-node.ts / build-netlify.ts
 ├─ tests/                unit + real npm/npx e2e
 ├─ registry-data/        构建产物（gitignore）
@@ -137,7 +138,7 @@ pnpm dev
 
 启动日志会打印实际端口。测试使用 `port: 0`，不会占用 4321。若本机 4321 已被占用，用上面的 `--port` 命令换一个端口。
 
-`pnpm build` 默认把生产站点写入技能客户端。要在本地安装 pstack/openspec 并连接本地技能源，用
+`pnpm build` 默认把生产站点写入技能客户端。要在本地安装 pstack/openspec/blender 并连接本地技能源，用
 `pnpm build:registry --service-base-url http://127.0.0.1:4321 && pnpm build:node` 重新构建；`pnpm dev` 已自动注入 `http://127.0.0.1:4321`。
 
 ### npm 配置
@@ -186,46 +187,50 @@ npm install --save-exact "@mcp-market/echo@${ECHO_VERSION:?}" --no-audit --no-fu
 > shell 解析命令，裸 `<id>` 可能与 shell 内建命令或系统命令（例如 `echo`）
 > 重名，因此统一加前缀。`npx -y @mcp-market/echo` 会执行这个唯一的 bin。
 
-## 内置 MCP：pstack-skills 与 openspec
+## 内置 MCP：pstack-skills、openspec 与 blender-skills
 
-仓库内置两个 **skills-only** MCP。两者都不携带技能快照，只从技能缓存服务同步：
+仓库内置三个 **skills-only** MCP。三者都不携带技能快照，只从技能缓存服务同步：
 
 | MCP | 上游 | 路由 | 运行时配置 |
 | --- | --- | --- | --- |
 | `@mcp-market/pstack-skills` | [`cursor/plugins`](https://github.com/cursor/plugins)（`pstack/skills`，MIT，Lauren Tan） | `/-/pstack/*` | 无（服务基址构建期注入） |
 | `@mcp-market/openspec` | [`Fission-AI/OpenSpec`](https://github.com/Fission-AI/OpenSpec)（`skills`，MIT） | `/-/openspec/*` | 无（服务基址构建期注入） |
+| `@mcp-market/blender-skills` | [`EL4CTEO/blender-skills`](https://github.com/EL4CTEO/blender-skills)（`skills`，MIT） | `/-/blender/*` | 无（服务基址构建期注入） |
 
-两个包都不暴露工具，技能通过官方 **MCP Skills 扩展**（SEP-2640，
+三个包都不暴露工具，技能通过官方 **MCP Skills 扩展**（SEP-2640，
 `io.modelcontextprotocol/skills`）发布；`skills/list`、`skills/get` 和 `skill://`
 资源读取由 `@modelcontextprotocol/server/ext/skills` 提供。实现了该扩展的客户端
 （如 Peri）会直接看到服务端当前同步的技能列表。
 
-### server：两套命名空间，一个缓存实现
+### server：三套命名空间，一个缓存实现
 
 `@mcp-market/pstack-server` 是 private workspace 包，只被服务端（`apps/node` 与
 Netlify 函数）引用，不会进入 npx 安装包。它用 `unstorage` 缓存 GitHub 数据，并通过
-同一个 `createPstackServer` 提供两个源；差别只在 `routeBase`、`cacheBase` 和上游：
+同一个 `createPstackServer` 提供三个源；差别只在 `routeBase`、`cacheBase` 和上游：
 
 | 源 | routeBase | cacheBase | 上游默认值 |
 | --- | --- | --- | --- |
 | pstack | `/-/pstack` | `pstack:v1` | repo `cursor/plugins`、ref `main`、path `pstack/skills`、license `MIT` |
 | openspec | `/-/openspec` | `openspec:v1` | repo `Fission-AI/OpenSpec`、ref `main`、path `skills`、license `MIT` |
+| blender | `/-/blender` | `blender:v1` | repo `EL4CTEO/blender-skills`、ref `main`、path `skills`、license `MIT` |
 
-- 两个源共用同一个 Netlify Blobs store（`PSTACK_BLOBS_STORE`，默认 `pstack`），但
-  key 都带各自 `cacheBase` 前缀（`PSTACK_CACHE_BASE` / `OPENSPEC_CACHE_BASE`），
-  互不覆盖。
+- 三个源共用同一个 Netlify Blobs store（`PSTACK_BLOBS_STORE`，默认 `pstack`），但
+  key 都带各自 `cacheBase` 前缀（`PSTACK_CACHE_BASE` / `OPENSPEC_CACHE_BASE` /
+  `BLENDER_CACHE_BASE`），互不覆盖。
 - pstack 可用 `PSTACK_REPO`、`PSTACK_REF`、`PSTACK_PATH`、`PSTACK_LICENSE` 覆盖
   上游；openspec 对应 `OPENSPEC_REPO`、`OPENSPEC_REF`、`OPENSPEC_PATH`、
-  `OPENSPEC_LICENSE`。
+  `OPENSPEC_LICENSE`；blender 对应 `BLENDER_REPO`、`BLENDER_REF`、`BLENDER_PATH`、
+  `BLENDER_LICENSE`。
 - 首次需要数据时会从 GitHub 拉取 ref 指向的 commit 和源码 tarball（Node 启动时
   自动 refresh，Netlify 在冷缓存首次请求时预热）；设置 `GITHUB_TOKEN` 可避免匿名
   API 限流。
-- Node 按需开启 `--pstack` 和 `--openspec`，默认缓存目录分别为 `.cache/pstack` 与 `.cache/openspec`。可用对应的 `*_SERVER_CACHE_DIR` 覆盖。Netlify 同时挂载两个源。
+- Node 按需开启 `--pstack`、`--openspec` 和 `--blender`，默认缓存目录分别为 `.cache/pstack`、`.cache/openspec` 与 `.cache/blender`。可用对应的 `*_SERVER_CACHE_DIR` 覆盖。Netlify 同时挂载三个源。
 - 启动时总会 refresh 一次；设置 `PSTACK_REFRESH_INTERVAL_MS` 后按间隔刷新。Netlify
-  上由每天 UTC 00:00 运行一次的定时函数一次刷新两个源；每个源先带 ETag 检查
+  上由每天 UTC 00:00 运行一次的定时函数一次刷新三个源；每个源先带 ETag 检查
   commit，未变化时不下载 tarball。
-- 手动刷新：`POST /-/pstack/refresh` 与 `POST /-/openspec/refresh`，对应设置
-  `PSTACK_REFRESH_SECRET` / `OPENSPEC_REFRESH_SECRET` 后需要
+- 手动刷新：`POST /-/pstack/refresh`、`POST /-/openspec/refresh` 与
+  `POST /-/blender/refresh`，对应设置 `PSTACK_REFRESH_SECRET` /
+  `OPENSPEC_REFRESH_SECRET` / `BLENDER_REFRESH_SECRET` 后需要
   `Authorization: Bearer <secret>`；未设置时该路由固定返回 403。
   `?force=1` 会忽略 commit 未变化的快速路径。
 - 缓存 key 为 `<cacheBase>:refs:<encoded-ref>`、
@@ -233,26 +238,27 @@ Netlify 函数）引用，不会进入 npx 安装包。它用 `unstorage` 缓存
   blob 不可变，ref 指针最后写。refresh 锁 TTL 默认 5 分钟；Netlify 上缩短为 30 秒，
   可用对应源的 `*_LOCK_TTL_MS` 调整，避免被平台终止的刷新长期占锁。
 
-同时启用两个技能源可执行 `pnpm dev`，或先运行 `pnpm build` 再执行 `node dist/node.mjs --pstack --openspec`。仅运行 `pnpm start` 时提供目录和 npm 分发。
+同时启用三个技能源可执行 `pnpm dev`，或先运行 `pnpm build` 再执行 `node dist/node.mjs --pstack --openspec --blender`。仅运行 `pnpm start` 时提供目录和 npm 分发。
 
 ### client：本地缓存与协商
 
-`mcps/pstack-skills` 与 `mcps/openspec` 都只依赖 `@mcp-market/sdk` 的 `./client`
-和 `./node-cache`：
+`mcps/pstack-skills`、`mcps/openspec` 与 `mcps/blender-skills` 都只依赖
+`@mcp-market/sdk` 的 `./client` 和 `./node-cache`：
 
 - 服务基址在构建期由 compiler 注入 bundle（Netlify 生产取 `MCP_REGISTRY_PUBLIC_BASE_URL`
   或 `URL`，预览/分支取 `DEPLOY_PRIME_URL`；本地 `pnpm dev` 注入
   `http://127.0.0.1:4321`）。运行期不读取 URL 环境变量，也不需要任何必填配置。
 - pstack client 使用默认路由 `/-/pstack`；openspec client 传入
   `routeBase: "/-/openspec"`，读取 `/-/openspec/manifest` 与
-  `/-/openspec/blobs/<sha256>`。
+  `/-/openspec/blobs/<sha256>`；blender client 传入 `routeBase: "/-/blender"`，
+  读取 `/-/blender/manifest` 与 `/-/blender/blobs/<sha256>`。
 - 每次技能操作都会向 server 发 `If-None-Match`（默认 `PSTACK_REVALIDATE_MS=0` /
-  `OPENSPEC_REVALIDATE_MS=0`），收到 304 时直接复用本地 manifest。设为正数可在该
-  时间窗口内跳过请求，用新鲜度换较少的往返。
+  `OPENSPEC_REVALIDATE_MS=0` / `BLENDER_REVALIDATE_MS=0`），收到 304 时直接复用本地
+  manifest。设为正数可在该时间窗口内跳过请求，用新鲜度换较少的往返。
 - 文件按 `sha256:<hex>` 内容寻址，写入前校验 size 与 digest；命中本地 blob 后
   不再下载。缓存目录优先级为对应源的 `*_CACHE_DIR` →
   `XDG_CACHE_HOME/mcp-market/<namespace>` → `~/.cache/mcp-market/<namespace>`；
-  namespace 分别是 `pstack-skills` 与 `openspec-skills`。
+  namespace 分别是 `pstack-skills`、`openspec-skills` 与 `blender-skills`。
 
 ```bash
 # registry 与 pstack server 已由 pnpm dev 启动
@@ -264,10 +270,11 @@ npx -y --@mcp-market:registry="$BASE/" "@mcp-market/pstack-skills@${PSTACK_VERSI
 
 仓库不 vendor 技能快照：没有 `scripts/vendor-pstack-skills.ts`，也没有
 `dist/assets/skills.json` 或 `mcps/*/src/assets/skills/`。`mcps/pstack-skills` 仍
-携带上游 MIT `LICENSE`，`mcps/openspec` 的源码目录只用 `SOURCE.md` 记录来源、不
-打包上游文件；两个包生成的 `package.json` 都标记 `license: MIT`。server 代码在
-独立的 private 包中，esbuild 只会打包 client 实际 import 的 `@mcp-market/sdk`
-子模块，因此不会把 GitHub / tar / unstorage 代码带进 npx bundle。
+携带上游 MIT `LICENSE`，`mcps/openspec` 与 `mcps/blender-skills` 的源码目录只用
+`SOURCE.md` 记录来源、不打包上游文件；三个包生成的 `package.json` 都标记
+`license: MIT`。server 代码在独立的 private 包中，esbuild 只会打包 client 实际
+import 的 `@mcp-market/sdk` 子模块，因此不会把 GitHub / tar / unstorage 代码带进
+npx bundle。
 
 ## Netlify 部署
 
@@ -277,11 +284,11 @@ npx -y --@mcp-market:registry="$BASE/" "@mcp-market/pstack-skills@${PSTACK_VERSI
 - 函数 `api`（`netlify/functions/api.mjs`）提供标准 MCP Registry 读取接口与 npm 分发；tarball 由
   `scripts/build-netlify.ts` 复制到 `dist/netlify/@mcp-market/<id>/-/`，由 CDN
   直接返回（`_headers` 设 immutable），不经过函数。
-- 同一个函数按路径分发 `/-/pstack/*` 与 `/-/openspec/*`，两个源的数据都存放在
+- 同一个函数按路径分发 `/-/pstack/*`、`/-/openspec/*` 与 `/-/blender/*`，三个源的数据都存放在
   Netlify Blobs，但使用不同 `cacheBase` 前缀隔离；另一个定时函数每天 UTC 00:00
-  一次刷新两个源。因此技能缓存与 registry 同域部署，不再需要独立的 Node 服务。
-- 静态市场页 `web/` 随发布目录部署，读取 `/v0.1/servers?version=latest`、`/-/pstack/manifest`、`/-/openspec/manifest` 与
-  `/-/pstack/health`，技能文件预览走 `/-/<source>/blobs/<sha256>`。
+  一次刷新三个源。因此技能缓存与 registry 同域部署，不再需要独立的 Node 服务。
+- 静态市场页 `web/` 随发布目录部署，读取 `/v0.1/servers?version=latest`、`/-/pstack/manifest`、`/-/openspec/manifest`、
+  `/-/blender/manifest` 与对应 health，技能文件预览走 `/-/<source>/blobs/<sha256>`。
 - `registry-data/` 不进 git，因此每次部署只包含当次构建的版本，历史版本不会跨
   部署保留；Netlify Blobs 则跨部署持久化，技能缓存不需要每次重新预热。
 
@@ -291,8 +298,8 @@ npx -y --@mcp-market:registry="$BASE/" "@mcp-market/pstack-skills@${PSTACK_VERSI
 pnpm verify:deploy https://mcp-market.netlify.app
 ```
 
-脚本覆盖 registry、两个技能源与市场页；`--no-pstack`、`--no-openspec`、
-`--no-market` 可跳过对应检查。OpenSpec 与市场页的手动确认命令见
+脚本覆盖 registry、三个技能源与市场页；`--no-pstack`、`--no-openspec`、
+`--no-blender`、`--no-market` 可跳过对应检查。OpenSpec、Blender 与市场页的手动确认命令见
 [docs/netlify.md](docs/netlify.md)。
 
 ## 在 Peri 中使用
@@ -306,8 +313,8 @@ curl -fsS 'https://market.example.org/v0.1/servers?version=latest&search=openspe
 curl -fsS 'https://market.example.org/v0.1/servers/io.github.konghayao%2Fopenspec/versions/latest'
 ```
 
-两个技能客户端的服务基址在构建期写入 bundle，运行期不读取 `PSTACK_SERVER_URL` /
-`OPENSPEC_SERVER_URL`；Registry 条目的 `environmentVariables` 为空。要在自定义端口本地
+三个技能客户端的服务基址在构建期写入 bundle，运行期不读取 `PSTACK_SERVER_URL` /
+`OPENSPEC_SERVER_URL` / `BLENDER_SERVER_URL`；Registry 条目的 `environmentVariables` 为空。要在自定义端口本地
 验证技能客户端，构建时指定 `--service-base-url http://127.0.0.1:<port>`，并确保启用了
 对应技能源。
 
@@ -344,15 +351,15 @@ export default defineMcp({
 
 ## 安全边界
 
-- **匿名读取**。只分发可以公开的包。两个技能源的手动刷新默认关闭，配置对应 secret 后要求 Bearer。
+- **匿名读取**。只分发可以公开的包。三个技能源的手动刷新默认关闭，配置对应 secret 后要求 Bearer。
 - **无发布端点**：registry 只读；`POST/GET` 都不是上传入口。上架只发生在构建机写文件时。
 - **构建执行仓库代码**：compiler 会 esbuild 并在 Node 中动态 import 每个 MCP，构建机必须把 `mcps/` 当作可信代码。
 - **环境变量是密钥通道**：`requiredEnv` 只存变量名；shell 只检查是否存在，不打印值。MCP 自己通过 `ToolContext.env` 或 `process.env` 读取本地环境变量；没有任何值会被回传给 registry。`GITHUB_TOKEN` 只由技能缓存 server 读取，不会进入 client。
-- **技能缓存数据面独立**：只有 server（`@mcp-market/pstack-server`）访问 GitHub；两个 client 包只与构建期内置的部署基址通信。server 代码在 private workspace 包中，不会被打进 npx bundle。
-- **普通 MCP 包自包含**：除 pstack-skills 与 openspec 需要在线技能缓存服务外，其他 MCP 的运行时依赖全部打进 tarball；registry 关闭后已安装的普通包仍可运行。
+- **技能缓存数据面独立**：只有 server（`@mcp-market/pstack-server`）访问 GitHub；三个 client 包只与构建期内置的部署基址通信。server 代码在 private workspace 包中，不会被打进 npx bundle。
+- **普通 MCP 包自包含**：除 pstack-skills、openspec 与 blender-skills 需要在线技能缓存服务外，其他 MCP 的运行时依赖全部打进 tarball；registry 关闭后已安装的普通包仍可运行。
 - **stdout 只允许 JSON-RPC**：shell 启动时把 `console.log/info/debug` 重定向到 stderr；工具异常只写 stderr。
 - **路径约束**：registry 先解码一次，拒绝二次编码、`..`、反斜杠、未知 scope；存储层再次校验路径必须位于 `registry-data` 内。
-- **包内容**：安装后的代码在用户本机执行；普通 MCP 构建产物包含完整运行时依赖。两个技能 client 的 tarball 只包含 client，server 源码和 `node_modules` 不会被打包。
+- **包内容**：安装后的代码在用户本机执行；普通 MCP 构建产物包含完整运行时依赖。三个技能 client 的 tarball 只包含 client，server 源码和 `node_modules` 不会被打包。
 
 ## 测试
 
@@ -363,18 +370,19 @@ pnpm test:e2e      # 真实 npm/npx 安装与断网自包含
 pnpm verify        # typecheck + unit + build + e2e
 ```
 
-单元测试覆盖 echo、pstack-skills、openspec、pstack-server、Netlify dispatch 与 SDK
-client：pstack/openspec 测试用 `buildMcpInto` 构建真实的 npx 包，验证 skills-only、
-构建期注入的服务基址、无必需环境变量，以及包内不含 `SKILL.md`、`assets` 或 server 源码
-（openspec 还确认不夹带上游 LICENSE）；pstack 测试以子进程连接假 upstream + memory
+单元测试覆盖 echo、pstack-skills、openspec、blender-skills、pstack-server、Netlify
+dispatch 与 SDK client：pstack/openspec/blender 测试用 `buildMcpInto` 构建真实的
+npx 包，验证 skills-only、构建期注入的服务基址、无必需环境变量，以及包内不含
+`SKILL.md`、`assets` 或 server 源码（openspec 与 blender-skills 还确认不夹带上游
+LICENSE）；pstack 测试以子进程连接假 upstream + memory
 storage 的 pstack server，验证 2 个技能、文本/二进制文件、`If-None-Match` 304 协商和本地 blob 落盘；
 server 测试覆盖冷启动、ETag、HEAD、blob、notModified/up-to-date/force、refresh 锁、
 Bearer 鉴权、缓存 key 布局、`routeBase` 与 commit 不一致保护；dispatch 测试确认
-`/-/pstack` 与 `/-/openspec` 前缀进入各自 handler；另有包纯净性测试，确认 server
-代码没有进入 client bundle。
+`/-/pstack`、`/-/openspec` 与 `/-/blender` 前缀进入各自 handler；另有包纯净性测试，
+确认 server 代码没有进入 client bundle。
 
-E2E 使用临时 `.npmrc`、临时 npm cache/userconfig、`port: 0` registry 和 pstack
-server；不读取或修改全局 npm 配置。
+E2E 使用临时 `.npmrc`、临时 npm cache/userconfig、`port: 0` registry 和
+pstack/openspec/blender server；不读取或修改全局 npm 配置。
 
 ## 文档
 

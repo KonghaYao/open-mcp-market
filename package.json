@@ -13,7 +13,7 @@
     "build:netlify": "pnpm build:registry && node --import tsx scripts/build-netlify.ts",
     "verify:deploy": "node --import tsx scripts/verify-deploy.ts",
     "build": "pnpm build:registry && pnpm build:node",
-    "dev": "pnpm build:registry --service-base-url http://127.0.0.1:4321 && node --watch --import tsx apps/node/src/main.ts --pstack --openspec",
+    "dev": "pnpm build:registry --service-base-url http://127.0.0.1:4321 && node --watch --import tsx apps/node/src/main.ts --pstack --openspec --blender",
     "start": "node dist/node.mjs",
     "typecheck": "tsc --noEmit",
     "test": "vitest run tests/unit",

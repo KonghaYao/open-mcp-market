@@ -7,6 +7,7 @@ export interface NetlifyHandlers {
   registry(request: Request, context: unknown): Promise<Response>;
   pstack(request: Request): Promise<Response>;
   openspec(request: Request): Promise<Response>;
+  blender(request: Request): Promise<Response>;
 }
 
 export function createDispatcher(handlers: NetlifyHandlers) {
@@ -17,6 +18,9 @@ export function createDispatcher(handlers: NetlifyHandlers) {
     }
     if (pathname === "/-/openspec" || pathname.startsWith("/-/openspec/")) {
       return await handlers.openspec(request);
+    }
+    if (pathname === "/-/blender" || pathname.startsWith("/-/blender/")) {
+      return await handlers.blender(request);
     }
     return await handlers.registry(request, context);
   };

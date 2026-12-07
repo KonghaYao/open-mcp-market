@@ -227,6 +227,12 @@ importers:
         specifier: ^1.17.6
         version: 1.17.6(@netlify/blobs@11.1.12)
 
+  mcps/blender-skills:
+    dependencies:
+      '@mcp-market/sdk':
+        specifier: workspace:*
+        version: link:../../packages/sdk
+
   mcps/echo:
     dependencies:
       '@mcp-market/sdk':

@@ -1,0 +1,15 @@
+{
+  "name": "@mcp-market/blender-skills",
+  "version": "0.0.0",
+  "private": true,
+  "license": "MIT",
+  "type": "module",
+  "mcpMarket": {
+    "links": {
+      "source": "https://github.com/EL4CTEO/blender-skills"
+    }
+  },
+  "dependencies": {
+    "@mcp-market/sdk": "workspace:*"
+  }
+}

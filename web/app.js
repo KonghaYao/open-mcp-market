@@ -11,6 +11,12 @@ const SKILL_SOURCES = [
     short: "openspec",
     routeBase: "/-/openspec",
   },
+  {
+    id: "blender-skills",
+    label: "@mcp-market/blender-skills",
+    short: "blender",
+    routeBase: "/-/blender",
+  },
 ];
 
 const state = {

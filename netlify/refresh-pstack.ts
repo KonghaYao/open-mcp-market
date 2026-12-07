@@ -1,5 +1,6 @@
 import type { RefreshResult } from "@mcp-market/pstack-server";
 import {
+  blenderRuntime,
   openspecRuntime,
   pstackRuntime,
   type RefreshStatus,
@@ -21,19 +22,24 @@ async function record(
 }
 
 /**
- * Netlify scheduled function: keeps both GitHub caches fresh. A not-modified
+ * Netlify scheduled function: keeps the GitHub caches fresh. A not-modified
  * upstream short-circuits after the commit API check, so most runs do not
- * download the archive. Each source is attempted even if the other fails; the
- * function only throws after both attempts so Netlify still reports failure.
+ * download the archive. Each source is attempted even if another fails; the
+ * function only throws after all attempts so Netlify still reports failure.
  */
 export default async function refresh(): Promise<Response> {
   const startedAt = new Date().toISOString();
-  const results: { pstack?: RefreshResult; openspec?: RefreshResult } = {};
+  const results: {
+    pstack?: RefreshResult;
+    openspec?: RefreshResult;
+    blender?: RefreshResult;
+  } = {};
   const failures: string[] = [];
 
   const runtimes = [
     { key: "pstack", runtime: pstackRuntime },
     { key: "openspec", runtime: openspecRuntime },
+    { key: "blender", runtime: blenderRuntime },
   ] as const;
 
   for (const { key, runtime } of runtimes) {
@@ -66,7 +72,11 @@ export default async function refresh(): Promise<Response> {
   }
 
   return new Response(
-    JSON.stringify({ pstack: results.pstack, openspec: results.openspec }),
+    JSON.stringify({
+      pstack: results.pstack,
+      openspec: results.openspec,
+      blender: results.blender,
+    }),
     { headers: { "content-type": "application/json; charset=utf-8" } },
   );
 }

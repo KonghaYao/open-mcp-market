@@ -4,14 +4,14 @@ import { gunzipSync } from "node:zlib";
 import { official, type ServerResponse } from "@mcp-market/registry/catalog";
 
 /**
- * Post-deploy smoke test for the Netlify registry, the two skills cache
+ * Post-deploy smoke test for the Netlify registry, the three skills cache
  * sources, and the static market page.
  *
  *   pnpm verify:deploy https://<site>.netlify.app [--no-pstack] [--no-openspec]
- *     [--no-market] [@scope/pkg ...]
+ *     [--no-blender] [--no-market] [@scope/pkg ...]
  *
  * Checks both scoped packument spellings, the rewritten tarball URL, the
- * static tarball (content type, cache header, gzip magic), both skills
+ * static tarball (content type, cache header, gzip magic), all skills
  * manifests/blobs (warmup, ETag revalidation, digest), and the market page.
  */
 
@@ -20,7 +20,7 @@ const baseArg = args.find((arg) => !arg.startsWith("--"));
 const baseUrl = (baseArg ?? "").replace(/\/+$/, "");
 if (!baseUrl) {
   console.error(
-    "usage: pnpm verify:deploy https://<site>.netlify.app [--no-pstack] [--no-openspec] [--no-market] [@scope/pkg ...]",
+    "usage: pnpm verify:deploy https://<site>.netlify.app [--no-pstack] [--no-openspec] [--no-blender] [--no-market] [@scope/pkg ...]",
   );
   process.exit(2);
 }
@@ -64,7 +64,8 @@ async function checkRegistry(): Promise<Map<string, string>> {
         throw new Error(`${name}: invalid release, npm version or public origin`);
       }
       const skillClient = pkg.identifier === "@mcp-market/openspec" ||
-        pkg.identifier === "@mcp-market/pstack-skills";
+        pkg.identifier === "@mcp-market/pstack-skills" ||
+        pkg.identifier === "@mcp-market/blender-skills";
       if (skillClient && pkg.environmentVariables.length > 0) {
         throw new Error(`${name}: skill client must not declare environment variables`);
       }
@@ -230,7 +231,8 @@ for (const name of names) {
 
   if (
     name === "@mcp-market/openspec" ||
-    name === "@mcp-market/pstack-skills"
+    name === "@mcp-market/pstack-skills" ||
+    name === "@mcp-market/blender-skills"
   ) {
     const bundle = gunzipSync(bytes).toString("utf8");
     if (!bundle.includes(baseUrl)) {
@@ -310,6 +312,12 @@ const skillSources: SkillSourceCheck[] = [
     routeBase: "/-/openspec",
     repo: "Fission-AI/OpenSpec",
     minSkills: 12,
+  },
+  {
+    key: "blender",
+    routeBase: "/-/blender",
+    repo: "EL4CTEO/blender-skills",
+    minSkills: 20,
   },
 ].filter((source) => !args.includes(`--no-${source.key}`));
 

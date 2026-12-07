@@ -123,7 +123,7 @@ describe("netlify registry adapter", () => {
 });
 
 describe("netlify dispatch", () => {
-  it("routes pstack and openspec prefixes to their own handlers", async () => {
+  it("routes pstack, openspec and blender prefixes to their own handlers", async () => {
     const calls: string[] = [];
     const dispatcher = createDispatcher({
       registry: async () => {
@@ -137,6 +137,10 @@ describe("netlify dispatch", () => {
       openspec: async () => {
         calls.push("openspec");
         return new Response("openspec");
+      },
+      blender: async () => {
+        calls.push("blender");
+        return new Response("blender");
       },
     });
 
@@ -158,12 +162,31 @@ describe("netlify dispatch", () => {
     );
     expect(await pstack.text()).toBe("pstack");
 
+    const blender = await dispatcher(
+      new Request("https://preview.test/-/blender/manifest"),
+      {},
+    );
+    expect(await blender.text()).toBe("blender");
+
+    const blenderHealth = await dispatcher(
+      new Request("https://preview.test/-/blender/health"),
+      {},
+    );
+    expect(await blenderHealth.text()).toBe("blender");
+
     const registry = await dispatcher(
       new Request("https://preview.test/v0.1/servers"),
       {},
     );
     expect(await registry.text()).toBe("registry");
 
-    expect(calls).toEqual(["openspec", "openspec", "pstack", "registry"]);
+    expect(calls).toEqual([
+      "openspec",
+      "openspec",
+      "pstack",
+      "blender",
+      "blender",
+      "registry",
+    ]);
   });
 });

@@ -39,6 +39,7 @@ export interface StartServerOptions {
   publicBaseUrl?: string;
   pstack?: PstackOptions;
   openspec?: PstackOptions;
+  blender?: PstackOptions;
 }
 
 export interface RunningServer {
@@ -46,6 +47,7 @@ export interface RunningServer {
   host: string;
   pstack?: PstackServer;
   openspec?: PstackServer;
+  blender?: PstackServer;
   close(): Promise<void>;
 }
 
@@ -91,14 +93,22 @@ function sendJson(
   response.end(text);
 }
 
-function createSkills(kind: "pstack" | "openspec", options: PstackOptions): PstackServer {
+type SkillKind = "pstack" | "openspec" | "blender";
+
+const SKILL_DEFAULTS: Record<SkillKind, { repo: string; path: string }> = {
+  pstack: { repo: "cursor/plugins", path: "pstack/skills" },
+  openspec: { repo: "Fission-AI/OpenSpec", path: "skills" },
+  blender: { repo: "EL4CTEO/blender-skills", path: "skills" },
+};
+
+function createSkills(kind: SkillKind, options: PstackOptions): PstackServer {
   const env = (key: string) => process.env[`${kind.toUpperCase()}_${key}`];
-  const isPstack = kind === "pstack";
+  const defaults = SKILL_DEFAULTS[kind];
   const ref = options.ref ?? env("REF") ?? "main";
   const source = {
-    repo: options.repo ?? env("REPO") ?? (isPstack ? "cursor/plugins" : "Fission-AI/OpenSpec"),
+    repo: options.repo ?? env("REPO") ?? defaults.repo,
     ref,
-    path: options.path ?? env("PATH") ?? (isPstack ? "pstack/skills" : "skills"),
+    path: options.path ?? env("PATH") ?? defaults.path,
     license: options.license ?? env("LICENSE") ?? "MIT",
   };
   const storage = createStorage({
@@ -136,6 +146,7 @@ function createRequestHandler(
   publicBaseUrl?: string,
   pstack?: PstackServer,
   openspec?: PstackServer,
+  blender?: PstackServer,
 ) {
   const storage = createFsStorage(dataDir);
   const registry = createRegistryHandler({ storage, publicBaseUrl });
@@ -198,7 +209,9 @@ function createRequestHandler(
           ? await pstack.handle(webRequest)
           : openspec && url.pathname.startsWith("/-/openspec/")
             ? await openspec.handle(webRequest)
-            : await registry(webRequest);
+            : blender && url.pathname.startsWith("/-/blender/")
+              ? await blender.handle(webRequest)
+              : await registry(webRequest);
     } catch (error) {
       const message = error instanceof Error ? error.stack : String(error);
       console.error(`Node adapter error: ${message}`);
@@ -251,9 +264,10 @@ export async function startServer(
   const port = options.port ?? 4321;
   const pstack = options.pstack ? createSkills("pstack", options.pstack) : undefined;
   const openspec = options.openspec ? createSkills("openspec", options.openspec) : undefined;
+  const blender = options.blender ? createSkills("blender", options.blender) : undefined;
   const handler = createRequestHandler(
     data, host, port, options.publicBaseUrl ?? process.env.MCP_REGISTRY_PUBLIC_BASE_URL,
-    pstack, openspec,
+    pstack, openspec, blender,
   );
 
   const server = createHttpServer((request, response) => {
@@ -290,13 +304,16 @@ export async function startServer(
 
   if (options.openspec?.waitForReady) await openspec?.ready();
 
+  if (options.blender?.waitForReady) await blender?.ready();
+
   return {
     port: address.port,
     host,
     ...(pstack ? { pstack } : {}),
     ...(openspec ? { openspec } : {}),
+    ...(blender ? { blender } : {}),
     close: async () => {
-      await Promise.all([pstack?.close(), openspec?.close()]);
+      await Promise.all([pstack?.close(), openspec?.close(), blender?.close()]);
       await new Promise<void>((resolvePromise, rejectPromise) => {
         server.closeAllConnections();
         server.close((error) => {
@@ -336,6 +353,8 @@ function parseArgs(argv: string[]): StartServerOptions {
       options.data = next();
     } else if (argument === "--openspec") {
       options.openspec = {};
+    } else if (argument === "--blender") {
+      options.blender = {};
     } else if (argument === "--pstack") {
       pstack();
     } else if (argument === "--pstack-repo") {
@@ -374,6 +393,11 @@ if (isMain) {
     if (options.pstack) {
       console.log(
         `pstack server enabled (repo: ${options.pstack.repo ?? process.env.PSTACK_REPO ?? "cursor/plugins"}, cache: ${resolve(options.pstack.cacheDir ?? process.env.PSTACK_SERVER_CACHE_DIR ?? ".cache/pstack")})`,
+      );
+    }
+    if (options.blender) {
+      console.log(
+        `blender server enabled (repo: ${options.blender.repo ?? process.env.BLENDER_REPO ?? "EL4CTEO/blender-skills"}, cache: ${resolve(options.blender.cacheDir ?? process.env.BLENDER_SERVER_CACHE_DIR ?? ".cache/blender")})`,
       );
     }
     const shutdown = (signal: string): void => {

@@ -10,11 +10,11 @@ import {
 /**
  * Netlify runtime for the skills cache.
  *
- * Both the pstack and OpenSpec sources share one Netlify Blobs store and the
- * same `createPstackServer` implementation; only the route prefix, upstream,
+ * All skill sources share one Netlify Blobs store and the same
+ * `createPstackServer` implementation; only the route prefix, upstream,
  * and cacheBase differ. The data lives in Netlify Blobs, so it survives cold
  * starts and is shared by every function instance. A scheduled function
- * refreshes both sources; each manifest route also warms an empty cache on
+ * refreshes all sources; each manifest route also warms an empty cache on
  * the first request so a fresh deploy does not stay cold until the next
  * schedule tick.
  */
@@ -209,9 +209,28 @@ export const openspecRuntime = createSkillRuntime({
   ...(GITHUB_TOKEN ? { token: GITHUB_TOKEN } : {}),
 });
 
+export const blenderRuntime = createSkillRuntime({
+  label: "blender",
+  routeBase: "/-/blender",
+  repo: process.env.BLENDER_REPO ?? "EL4CTEO/blender-skills",
+  ref: process.env.BLENDER_REF ?? "main",
+  path: process.env.BLENDER_PATH ?? "skills",
+  license: process.env.BLENDER_LICENSE ?? "MIT",
+  cacheBase: process.env.BLENDER_CACHE_BASE ?? "blender:v1",
+  warmupBudgetMs: Number(process.env.BLENDER_NETLIFY_WARMUP_MS ?? "8000"),
+  lockTtlMs: Number(process.env.BLENDER_LOCK_TTL_MS ?? "30000"),
+  ...(process.env.BLENDER_REFRESH_SECRET
+    ? { refreshSecret: process.env.BLENDER_REFRESH_SECRET }
+    : {}),
+  ...(GITHUB_TOKEN ? { token: GITHUB_TOKEN } : {}),
+});
+
 export const handlePstack = pstackRuntime.handle;
 export const handleOpenspec = openspecRuntime.handle;
+export const handleBlender = blenderRuntime.handle;
 export const refreshPstack = (): Promise<RefreshResult> =>
   pstackRuntime.refresh();
 export const refreshOpenspec = (): Promise<RefreshResult> =>
   openspecRuntime.refresh();
+export const refreshBlender = (): Promise<RefreshResult> =>
+  blenderRuntime.refresh();
