@@ -240,9 +240,9 @@ Netlify 函数）引用，不会进入 npx 安装包。它用 `unstorage` 缓存
 `mcps/pstack-skills` 与 `mcps/openspec` 都只依赖 `@mcp-market/sdk` 的 `./client`
 和 `./node-cache`：
 
-- 服务基址在构建期由 compiler 注入 bundle（Netlify 取 `MCP_REGISTRY_PUBLIC_BASE_URL` /
-  `DEPLOY_PRIME_URL` / `URL`；本地 `pnpm dev` 注入 `http://127.0.0.1:4321`）。运行期
-  不读取 URL 环境变量，也不需要任何必填配置。
+- 服务基址在构建期由 compiler 注入 bundle（Netlify 生产取 `MCP_REGISTRY_PUBLIC_BASE_URL`
+  或 `URL`，预览/分支取 `DEPLOY_PRIME_URL`；本地 `pnpm dev` 注入
+  `http://127.0.0.1:4321`）。运行期不读取 URL 环境变量，也不需要任何必填配置。
 - pstack client 使用默认路由 `/-/pstack`；openspec client 传入
   `routeBase: "/-/openspec"`，读取 `/-/openspec/manifest` 与
   `/-/openspec/blobs/<sha256>`。

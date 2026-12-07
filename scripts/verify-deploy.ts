@@ -1,5 +1,6 @@
 import { createHash } from "node:crypto";
 import { isDeepStrictEqual } from "node:util";
+import { gunzipSync } from "node:zlib";
 import { official, type ServerResponse } from "@mcp-market/registry/catalog";
 
 /**
@@ -223,8 +224,23 @@ for (const name of names) {
   const bytes = new Uint8Array(await download.arrayBuffer());
   if (bytes[0] !== 0x1f || bytes[1] !== 0x8b) {
     fail(`tarball body ${name}`, "does not start with the gzip magic bytes");
-  } else {
-    pass(`tarball body ${name}`, `${bytes.byteLength} bytes`);
+    continue;
+  }
+  pass(`tarball body ${name}`, `${bytes.byteLength} bytes`);
+
+  if (
+    name === "@mcp-market/openspec" ||
+    name === "@mcp-market/pstack-skills"
+  ) {
+    const bundle = gunzipSync(bytes).toString("utf8");
+    if (!bundle.includes(baseUrl)) {
+      fail(
+        `baked service URL ${name}`,
+        `bundle does not contain the deployment origin ${baseUrl}`,
+      );
+    } else {
+      pass(`baked service URL ${name}`, baseUrl);
+    }
   }
 }
 

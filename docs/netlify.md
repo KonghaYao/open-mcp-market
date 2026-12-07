@@ -118,7 +118,8 @@ manifest、`/-/pstack/health` 与按源的 blob 路由。
 registry：
 
 - `MCP_REGISTRY_PUBLIC_BASE_URL`：统一覆盖 npm 源、tarball，并在构建期写入两个技能客户端的 bundle。
-  不设置时依次使用 `DEPLOY_PRIME_URL`、`URL`（Netlify 自动注入）。正式发布建议显式设置长期稳定的域名。
+  不设置时生产构建用 `URL`，预览/分支部署用 `DEPLOY_PRIME_URL`（Netlify 自动注入）。
+  正式发布建议显式设置长期稳定的域名。
 - `MCP_REGISTRY_DATA`：registry 数据目录，默认 `/var/task/registry-data`。
 
 技能缓存（都有默认值，通常不需要设置）。
