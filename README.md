@@ -1,8 +1,16 @@
-# mcp-market
+# Peri MCP Market
 
-企业内部 MCP 平台。开发者在仓库里写 MCP 源码，构建时编译成每个 MCP 一个 npm 包，放进本地假 registry；普通 MCP 自包含，技能 MCP 只携带同步 client，使用者只需要 `npx -y @mcp-market/<id>`。
+面向 Peri 和其他兼容客户端的只读 MCP Registry。市场只收录本仓库 `mcps/` 中定义的服务。客户端通过标准 API 发现服务，按返回的 npm 源和精确版本安装。技能 MCP 通过现有同步服务读取技能。
 
-没有发布流程、没有认证、没有 Web 控制台、没有运行时 RPC、没有真实版本管理，也不使用 mcp-use。
+**[Registry API、迁移与版本约定](docs/registry.md)** · [部署到 Netlify](docs/netlify.md) · [内部架构](docs/architecture.md)
+
+| 请求 | 用途 |
+|---|---|
+| `GET /v0.1/servers?version=latest` | 获取每个服务的当前版本，支持搜索和游标 |
+| `GET /v0.1/servers/{serverName}/versions` | 查看本部署可用的版本 |
+| `GET /v0.1/servers/{serverName}/versions/{version}` | 获取精确记录，支持 `latest` |
+
+部署时向 Peri 提供站点基址。旧的 `/market.json` 已移除。npm 分发和技能同步路径保持可用。
 
 ## 架构
 
@@ -14,13 +22,14 @@ flowchart LR
   Tgz --> Storage[(registry-data)]
   Storage --> Registry[registry handler]
   Registry -->|HTTP| Node[apps/node :4321]
+  Node -->|Registry v0.1| Client
   Node -->|packument + tgz| Npx[npx / npm]
   Npx --> Client[MCP client]
   Client <-->|stdio JSON-RPC| Shell[dist/shell.mjs]
   Shell -->|dynamic import| Mcp[dist/mcp.mjs]
 ```
 
-构建链路没有远端发布步骤：`build-registry` 写完整包后，包就已经“上架”。
+构建器写入 npm 包和元数据，最后发布目录快照。
 
 ```mermaid
 sequenceDiagram
@@ -29,7 +38,9 @@ sequenceDiagram
   participant R as registry
   participant S as shell
   participant M as mcp.mjs
-  U->>N: npx -y @mcp-market/echo
+  U->>R: 查找 echo 并选择精确版本
+  R-->>U: 包名、版本、npm 源
+  U->>N: npx -y @mcp-market/echo@<version>
   N->>R: GET /@mcp-market%2fecho
   R-->>N: packument（tarball 为绝对 URL）
   N->>R: GET /@mcp-market/echo/-/echo-<version>.tgz
@@ -53,8 +64,8 @@ mcp-market/
 │  ├─ pstack-server/     两个 GitHub 技能源的缓存服务（unstorage，private）
 │  ├─ compiler/          扫描、esbuild、npm pack、写 registry-data
 │  ├─ shell/             预打包的 stdio 服务壳
-│  └─ registry/          Web 标准 npm registry handler + 文件存储
-├─ apps/node/            node:http 适配器与 CLI（--pstack 启用 pstack 路由）
+│  └─ registry/          MCP Registry、npm 分发与文件存储
+├─ apps/node/            node:http 适配器与 CLI（支持 --pstack 和 --openspec）
 ├─ netlify/              Netlify Functions：registry + 技能缓存适配器
 ├─ netlify.toml          Netlify 构建配置
 ├─ mcps/echo/            最小示例 MCP
@@ -91,7 +102,7 @@ pnpm build:netlify           # 构建 registry 并整理 Netlify 发布目录
 每个 MCP 产出一个包：
 
 ```text
-@mcp-market/<id>@0.0.<unix-ms>
+@mcp-market/<id>@<exact-version>
 ├─ dist/shell.mjs      # 官方 @modelcontextprotocol/server 的 stdio 壳（预打包）
 ├─ dist/mcp.mjs        # 用户 MCP，含 zod 与 SDK
 ├─ dist/manifest.json  # id/packageName/version/tools/requiredEnv
@@ -103,11 +114,13 @@ pnpm build:netlify           # 构建 registry 并整理 Netlify 发布目录
 
 ```text
 registry-data/
+├─ registry.json
+├─ manifests/<id>.json
 ├─ packuments/<id>.json
 └─ tarballs/<id>/<id>-<version>.tgz
 ```
 
-重复构建会生成新版本并更新 `dist-tags.latest`，旧版本和旧 tarball 保留。没有回滚、灰度或版本删除。
+相同的包内容生成相同版本。通过 Registry 的 latest 或 npm 的 dist-tags.latest 查找当前版本。历史记录取决于部署保留的产物。
 
 ## 启动本地 registry
 
@@ -135,7 +148,11 @@ pnpm dev
 不想写文件时，把 registry 作为 `npx` 的 scoped CLI flag 传入：
 
 ```bash
-npx -y --@mcp-market:registry=http://127.0.0.1:4321/ @mcp-market/echo@latest
+# 首次选择版本时查询一次，保存返回的精确值。仅在手动更新时重新选择。
+BASE=http://127.0.0.1:4321
+ECHO_VERSION=$(curl -fsS "$BASE/v0.1/servers/io.github.konghayao%2Fecho/versions/latest" |
+  node -p 'JSON.parse(require("fs").readFileSync(0)).server.packages[0].version')
+npx -y --@mcp-market:registry="$BASE/" "@mcp-market/echo@${ECHO_VERSION:?}"
 ```
 
 `--@mcp-market:registry` 只影响 `@mcp-market` scope；`--registry=...` 会让所有包都走这个 registry，仅在确认依赖都在本地时使用。
@@ -147,14 +164,16 @@ npx -y --@mcp-market:registry=http://127.0.0.1:4321/ @mcp-market/echo@latest
 
 ### 安装与运行
 
+以下示例使用上面的精确版本和已配置的项目 `.npmrc`。
+
 ```bash
-npx -y @mcp-market/echo@latest
+npx -y "@mcp-market/echo@${ECHO_VERSION:?}"
 ```
 
 也可以先安装再运行：
 
 ```bash
-npm install @mcp-market/echo@latest --no-audit --no-fund
+npm install --save-exact "@mcp-market/echo@${ECHO_VERSION:?}" --no-audit --no-fund
 ./node_modules/.bin/mcp-market-echo
 ```
 
@@ -198,9 +217,7 @@ Netlify 函数）引用，不会进入 npx 安装包。它用 `unstorage` 缓存
 - 首次需要数据时会从 GitHub 拉取 ref 指向的 commit 和源码 tarball（Node 启动时
   自动 refresh，Netlify 在冷缓存首次请求时预热）；设置 `GITHUB_TOKEN` 可避免匿名
   API 限流。
-- Node 长驻模式（`apps/node --pstack`）的缓存目录默认 `.cache/pstack`，可用
-  `PSTACK_SERVER_CACHE_DIR` 或 `--pstack-cache` 覆盖；该模式目前只挂载
-  `/-/pstack/*`。Netlify 模式使用 Netlify Blobs，并同时挂载 `/-/openspec/*`。
+- Node 按需开启 `--pstack` 和 `--openspec`，默认缓存目录分别为 `.cache/pstack` 与 `.cache/openspec`。可用对应的 `*_SERVER_CACHE_DIR` 覆盖。Netlify 同时挂载两个源。
 - 启动时总会 refresh 一次；设置 `PSTACK_REFRESH_INTERVAL_MS` 后按间隔刷新。Netlify
   上由每天 UTC 00:00 运行一次的定时函数一次刷新两个源；每个源先带 ETag 检查
   commit，未变化时不下载 tarball。
@@ -213,21 +230,7 @@ Netlify 函数）引用，不会进入 npx 安装包。它用 `unstorage` 缓存
   blob 不可变，ref 指针最后写。refresh 锁 TTL 默认 5 分钟；Netlify 上缩短为 30 秒，
   可用对应源的 `*_LOCK_TTL_MS` 调整，避免被平台终止的刷新长期占锁。
 
-启动本地 registry 并同时启用 pstack 路由：
-
-```bash
-pnpm dev          # = build:registry + tsx watch apps/node/src/main.ts --pstack
-```
-
-`pnpm start` 仍然只启动 registry；需要 pstack 时显式传 `--pstack`：
-
-```bash
-pnpm build
-node dist/node.mjs --pstack
-```
-
-openspec 的本地路由没有 Node 适配器；本地联调时以已部署站点的
-`https://mcp-market.netlify.app/` 作为 `OPENSPEC_SERVER_URL`。
+同时启用两个技能源可执行 `pnpm dev`，或先运行 `pnpm build` 再执行 `node dist/node.mjs --pstack --openspec`。仅运行 `pnpm start` 时提供目录和 npm 分发。
 
 ### client：本地缓存与协商
 
@@ -249,8 +252,10 @@ openspec 的本地路由没有 Node 适配器；本地联调时以已部署站�
 
 ```bash
 # registry 与 pstack server 已由 pnpm dev 启动
-PSTACK_SERVER_URL=http://127.0.0.1:4321/ \
-  npx -y --@mcp-market:registry=http://127.0.0.1:4321/ @mcp-market/pstack-skills@latest
+BASE=http://127.0.0.1:4321
+PSTACK_VERSION=$(curl -fsS "$BASE/v0.1/servers/io.github.konghayao%2Fpstack-skills/versions/latest" |
+  node -p 'JSON.parse(require("fs").readFileSync(0)).server.packages[0].version')
+PSTACK_SERVER_URL="$BASE/" npx -y --@mcp-market:registry="$BASE/" "@mcp-market/pstack-skills@${PSTACK_VERSION:?}"
 ```
 
 仓库不 vendor 技能快照：没有 `scripts/vendor-pstack-skills.ts`，也没有
@@ -265,14 +270,13 @@ PSTACK_SERVER_URL=http://127.0.0.1:4321/ \
 `netlify.toml` 使用 `pnpm build:netlify`，发布目录 `dist/netlify`，函数目录
 `netlify/functions`：
 
-- 函数 `api`（`netlify/functions/api.mjs`）提供完整的 npm registry 协议；tarball 由
+- 函数 `api`（`netlify/functions/api.mjs`）提供标准 MCP Registry 读取接口与 npm 分发；tarball 由
   `scripts/build-netlify.ts` 复制到 `dist/netlify/@mcp-market/<id>/-/`，由 CDN
   直接返回（`_headers` 设 immutable），不经过函数。
 - 同一个函数按路径分发 `/-/pstack/*` 与 `/-/openspec/*`，两个源的数据都存放在
   Netlify Blobs，但使用不同 `cacheBase` 前缀隔离；另一个定时函数每天 UTC 00:00
   一次刷新两个源。因此技能缓存与 registry 同域部署，不再需要独立的 Node 服务。
-- 静态市场页 `web/` 随发布目录部署，没有构建步骤；读取 `/market.json`（构建期生成
-  的包元数据）、`/-/pstack/manifest`、`/-/openspec/manifest` 与
+- 静态市场页 `web/` 随发布目录部署，读取 `/v0.1/servers?version=latest`、`/-/pstack/manifest`、`/-/openspec/manifest` 与
   `/-/pstack/health`，技能文件预览走 `/-/<source>/blobs/<sha256>`。
 - `registry-data/` 不进 git，因此每次部署只包含当次构建的版本，历史版本不会跨
   部署保留；Netlify Blobs 则跨部署持久化，技能缓存不需要每次重新预热。
@@ -289,60 +293,16 @@ pnpm verify:deploy https://mcp-market.netlify.app
 
 ## 在 Peri 中使用
 
-pstack 与 openspec 的 stdio MCP 配置在 Peri 的全局设置 `~/.peri/settings.json` 的
-`mcpServers` 里，不随仓库分发。registry、pstack 与 openspec 都指向已部署的站点：
+在支持 Registry 的 Peri 中添加部署基址，例如 `https://market.example.org`。客户端通过官方查询路径取得包名、安装源、精确版本和必需环境。也可以从网页复制单项配置，合并到全局 `settings.json` 的 `config.mcpServers`，保留已有条目。
 
-```json
-{
-  "mcpServers": {
-    "pstack": {
-      "type": "stdio",
-      "command": "npx",
-      "args": [
-        "-y",
-        "--@mcp-market:registry=https://mcp-market.netlify.app/",
-        "@mcp-market/pstack-skills@latest"
-      ],
-      "env": {
-        "npm_config_audit": "false",
-        "npm_config_fund": "false",
-        "npm_config_update_notifier": "false",
-        "PSTACK_SERVER_URL": "https://mcp-market.netlify.app/"
-      }
-    },
-    "openspec": {
-      "type": "stdio",
-      "command": "npx",
-      "args": [
-        "-y",
-        "--@mcp-market:registry=https://mcp-market.netlify.app/",
-        "@mcp-market/openspec@latest"
-      ],
-      "env": {
-        "npm_config_audit": "false",
-        "npm_config_fund": "false",
-        "npm_config_update_notifier": "false",
-        "OPENSPEC_SERVER_URL": "https://mcp-market.netlify.app/"
-      }
-    }
-  }
-}
+查询示例：
+
+```bash
+curl -fsS 'https://market.example.org/v0.1/servers?version=latest&search=openspec'
+curl -fsS 'https://market.example.org/v0.1/servers/io.github.konghayao%2Fopenspec/versions/latest'
 ```
 
-`env` 是 MCP 配置里的标准字段（小写）。`PSTACK_SERVER_URL` 与
-`OPENSPEC_SERVER_URL` 必须可达；生产环境都直接指向
-`https://mcp-market.netlify.app/`。本地开发时 pstack 换成
-`http://127.0.0.1:4321/`（`pnpm dev` 会同时启动 registry 与 pstack server）；
-openspec 的本地路由没有 Node 适配器，仍需指向已部署站点。
-开发本仓库的包时，把 registry 也换回 `http://127.0.0.1:4321/` 即可安装本地构建的
-版本。
-
-> 改了配置后 Peri 仍显示旧版本？通常是 `~/.npm/_npx` 缓存或旧的 MCP 子进程被复用。
-> 清掉对应缓存、重启 server 即可；首次安装的机器不会遇到。
-
-工具名形如 `mcp__mcp-market-echo__echo`（工具），技能名形如
-`mcp__pstack__<skill>` 与 `mcp__openspec__<skill>`。修改 MCP 配置后需要新会话才会
-加载；工具目录在会话开始时冻结，新增的 server 不会热加载进当前会话。
+`PSTACK_SERVER_URL` 和 `OPENSPEC_SERVER_URL` 是技能服务的基址。两者的公开默认值来自 Registry 返回的 `environmentVariables`。本地运行时请确保启用了对应技能源。
 
 ## 新增 MCP
 
@@ -350,7 +310,7 @@ openspec 的本地路由没有 Node 适配器，仍需指向已部署站点。
 2. 新建 `mcps/<id>/src/index.ts`，默认导出 `defineMcp()`。
 3. 大体积静态资源放在 `mcps/<id>/src/assets/`，构建会复制到 `dist/assets/`；代码用 `new URL("./assets/<file>", import.meta.url)` 读取。
 4. 执行 `pnpm build:registry --filter <id>`。
-5. 让 scope 指向本地 registry（`.npmrc` 或 npx 的 `--@mcp-market:registry` flag）后执行 `npx -y @mcp-market/<id>@latest`。
+5. 在 `/v0.1/servers?version=latest` 核对新记录，按详情提供的精确版本和源安装。
 
 ```ts
 import { defineMcp, defineTool } from "@mcp-market/sdk";
@@ -377,7 +337,7 @@ export default defineMcp({
 
 ## 安全边界
 
-- **无认证**：任何能访问 registry 端口的人都能读取 registry-data 中的包。只应绑定内网或本机。pstack 的 refresh 路由是唯一写入口，默认关闭，配置 `PSTACK_REFRESH_SECRET` 后要求 `Authorization: Bearer <secret>`。
+- **匿名读取**。只分发可以公开的包。两个技能源的手动刷新默认关闭，配置对应 secret 后要求 Bearer。
 - **无发布端点**：registry 只读；`POST/GET` 都不是上传入口。上架只发生在构建机写文件时。
 - **构建执行仓库代码**：compiler 会 esbuild 并在 Node 中动态 import 每个 MCP，构建机必须把 `mcps/` 当作可信代码。
 - **环境变量是密钥通道**：`requiredEnv` 只存变量名；shell 只检查是否存在，不打印值。MCP 自己通过 `ToolContext.env` 或 `process.env` 读取本地环境变量；没有任何值会被回传给 registry。`GITHUB_TOKEN` 只由技能缓存 server 读取，不会进入 client。

@@ -250,6 +250,9 @@ importers:
 
   packages/compiler:
     dependencies:
+      '@mcp-market/registry':
+        specifier: workspace:*
+        version: link:../registry
       '@mcp-market/sdk':
         specifier: workspace:*
         version: link:../sdk

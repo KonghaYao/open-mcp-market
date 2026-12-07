@@ -71,11 +71,6 @@ const VIEW_LABELS = {
 };
 
 const TONES = 6;
-const ENV_HINTS = {
-  PSTACK_SERVER_URL: () => `${location.origin}/`,
-  OPENSPEC_SERVER_URL: () => `${location.origin}/`,
-};
-
 /* ---------- helpers ---------- */
 
 function escapeHtml(value) {
@@ -122,44 +117,72 @@ function registryLabel() {
   return location.host;
 }
 
-function npxCommand(pkg) {
-  return `npx -y --@mcp-market:registry=${registryUrl()} ${pkg.name}@latest`;
+function shellWord(value) {
+  return /^[a-zA-Z0-9_@%+=:,./-]+$/.test(value) ? value : "'" + value.replaceAll("'", "'\\''") + "'";
 }
 
-function npxDisplay(pkg) {
-  return [
-    "npx -y \\",
-    `  --@mcp-market:registry=${registryUrl()} \\`,
-    `  ${pkg.name}@latest`,
-  ].join("\n");
+function npxArgs(pkg) {
+  return ["-y", `--@mcp-market:registry=${pkg.base}`, `${pkg.name}@${pkg.version}`];
+}
+
+function npxCommand(pkg) {
+  const env = pkg.requiredEnv.filter((name) => pkg.defaults[name] !== undefined)
+    .map((name) => `${name}=${shellWord(pkg.defaults[name])}`);
+  return [...env, "npx", ...npxArgs(pkg).map(shellWord)].join(" ");
 }
 
 function clientConfig(pkg) {
-  const env = {};
-  for (const name of pkg.requiredEnv ?? []) {
-    env[name] = ENV_HINTS[name] ? ENV_HINTS[name]() : "";
-  }
-  return JSON.stringify(
-    {
-      mcpServers: {
-        [pkg.id]: {
-          command: "npx",
-          args: [
-            "-y",
-            `--@mcp-market:registry=${registryUrl()}`,
-            `${pkg.name}@latest`,
-          ],
-          ...(Object.keys(env).length > 0 ? { env } : {}),
-        },
+  const env = Object.fromEntries(pkg.requiredEnv.map((name) => [
+    name, pkg.defaults[name] ?? `\${${name}}`,
+  ]));
+  return JSON.stringify({
+    mcpServers: {
+      [pkg.id]: {
+        command: "npx",
+        args: npxArgs(pkg),
+        ...(pkg.requiredEnv.length ? { env } : {}),
       },
     },
-    null,
-    2,
-  );
+  }, null, 2);
 }
 
 function npmCommand(pkg) {
-  return `npm i -D --@mcp-market:registry=${registryUrl()} ${pkg.name}@latest`;
+  return ["npm", "i", "-D", "--save-exact", ...npxArgs(pkg).slice(1).map(shellWord)].join(" ");
+}
+
+async function fetchCatalog() {
+  const notes = JSON.parse(document.getElementById("release-notes").textContent);
+  const packages = [];
+  const seen = new Set();
+  const query = new URLSearchParams({ version: "latest", limit: "100" });
+  for (;;) {
+    const page = await fetchJson(`/v0.1/servers?${query}`);
+    for (const { server, _meta } of page.servers) {
+      if (_meta?.["io.modelcontextprotocol.registry/official"]?.status !== "active") continue;
+      const pkg = server.packages?.find((p) => p.registryType === "npm" && p.transport?.type === "stdio");
+      if (!pkg || !/^@mcp-market\/[a-z0-9-]+$/.test(pkg.identifier) || !/^\d+\.\d+\.\d+$/.test(pkg.version)) continue;
+      const base = safeUrl(pkg.registryBaseUrl);
+      if (!base) continue;
+      const id = pkg.identifier.split("/")[1];
+      const extra = notes[`${pkg.identifier}@${pkg.version}`] ?? {};
+      const inputs = (pkg.environmentVariables ?? []).filter((v) => v.isRequired && /^[A-Za-z_]\w*$/.test(v.name));
+      const detail = `/v0.1/servers/${encodeURIComponent(server.name)}/versions/${encodeURIComponent(server.version)}`;
+      packages.push({
+        ...extra, id, base, name: pkg.identifier, version: pkg.version,
+        description: server.description,
+        requiredEnv: inputs.map((v) => v.name),
+        defaults: Object.fromEntries(inputs.filter((v) => !v.isSecret && typeof v.default === "string")
+          .map((v) => [v.name, v.default])),
+        links: { ...extra.links, Registry: new URL(detail, location.origin).href },
+        tarball: new URL(`${pkg.identifier}/-/${id}-${pkg.version}.tgz`, base).href,
+      });
+    }
+    const cursor = page.metadata?.nextCursor;
+    if (!cursor) return { packages };
+    if (seen.has(cursor)) throw new Error("Registry 返回了重复的分页游标");
+    seen.add(cursor);
+    query.set("cursor", cursor);
+  }
 }
 
 function codeBlock(code, copyText = code) {
@@ -334,18 +357,19 @@ async function loadData() {
 
   renderSkeletons();
 
-  const [market, health, ...manifests] = await Promise.all([
-    fetchJson("/market.json").catch((error) => {
-      state.marketError = error;
-      return null;
-    }),
+  // A cold skills cache can take seconds to warm. Publish the directory first.
+  const skills = Promise.all([
     fetchJson("/-/pstack/health", { cache: "no-store" }).catch(() => null),
-    // Each manifest is independent: one source failing must not blank the
-    // other source or the package list.
     ...SKILL_SOURCES.map((source) => fetchManifest(source).catch(() => null)),
   ]);
+  try {
+    state.market = await fetchCatalog();
+  } catch (error) {
+    state.marketError = error;
+  }
+  renderAll();
 
-  state.market = market;
+  const [health, ...manifests] = await skills;
   state.health = health;
   state.manifests = Object.fromEntries(
     SKILL_SOURCES.map((source, index) => [source.id, manifests[index] ?? null]),
@@ -381,17 +405,10 @@ function renderNav() {
 }
 
 function renderStatus() {
-  const health = state.health;
-  if (health?.status === "ok") {
-    els.statusPill.dataset.state = "ok";
-    els.statusText.textContent = `pstack 就绪 · ${shortCommit(health.commit)}`;
-  } else if (readySources().length > 0) {
-    els.statusPill.dataset.state = "warn";
-    els.statusText.textContent = "技能在线";
-  } else {
-    els.statusPill.dataset.state = "error";
-    els.statusText.textContent = "连接失败";
-  }
+  els.statusPill.dataset.state = state.marketError ? "error" : "ok";
+  els.statusText.textContent = state.marketError
+    ? "Registry 连接失败"
+    : `Registry 在线 · ${packages().length} 个服务`;
 }
 
 function renderSkeletons() {
@@ -451,8 +468,8 @@ function renderOverview() {
     featured.length > 0
       ? featured.map(mcpCard).join("")
       : state.marketError
-        ? errorCard("无法加载 market.json", "请刷新页面或检查部署。")
-        : skeletons(3);
+        ? errorCard("无法加载 MCP Registry", "请刷新页面或检查部署。")
+        : state.market ? "暂无可安装服务" : skeletons(3);
 
   const featuredPkg = featuredPackage();
   if (featuredPkg) {
@@ -515,7 +532,7 @@ function renderMcps() {
   if (state.marketError) {
     els.mcpsSubtitle.textContent = "加载失败";
     els.mcpGrid.innerHTML = errorCard(
-      "无法加载 market.json",
+      "无法加载 MCP Registry",
       "静态数据文件缺失或被拦截。",
     );
     els.mcpsEmpty.hidden = true;
@@ -674,11 +691,11 @@ function renderRoute() {
       route.detail.id,
     )}</strong>`;
     renderDetail(route.detail);
-    document.title = `${route.detail.id} · MCP Market`;
+    document.title = `${route.detail.id} · Peri MCP Market`;
   } else {
     els.crumbs.innerHTML = `<span>${VIEW_LABELS[route.view]}</span>`;
     closeDetail();
-    document.title = `${VIEW_LABELS[route.view]} · MCP Market`;
+    document.title = `${VIEW_LABELS[route.view]} · Peri MCP Market`;
   }
 
   els.main.scrollTop = 0;
@@ -748,7 +765,7 @@ function mcpDetail(id) {
 
     <div class="detail-section">
       <h3>安装</h3>
-      ${codeBlock(npxDisplay(pkg), npxCommand(pkg))}
+      ${codeBlock(npxCommand(pkg))}
     </div>
 
     <div class="detail-section">
@@ -796,7 +813,7 @@ function mcpDetail(id) {
             <h3>环境变量</h3>
             <ul class="detail-list">${env
               .map((name) => {
-                const hint = ENV_HINTS[name] ? ENV_HINTS[name]() : "必填";
+                const hint = pkg.defaults[name] ?? "必填";
                 return `<li><span class="name">${escapeHtml(name)}</span><span class="desc">${escapeHtml(hint)}</span></li>`;
               })
               .join("")}</ul>
@@ -898,7 +915,7 @@ function skillDetail(name) {
     <div class="detail-section">
       <h3>随包分发</h3>
       <p class="muted">该技能的文件随 npm 包一起发布，安装后由 MCP 客户端通过官方 Skills 扩展读取；market 页面不额外托管其内容。</p>
-      ${pkg ? codeBlock(npxDisplay(pkg), npxCommand(pkg)) : ""}
+      ${pkg ? codeBlock(npxCommand(pkg)) : ""}
     </div>
 
     <div class="detail-section">

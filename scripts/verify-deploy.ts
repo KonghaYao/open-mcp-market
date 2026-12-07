@@ -1,6 +1,6 @@
 import { createHash } from "node:crypto";
-import { readdir, readFile } from "node:fs/promises";
-import { join } from "node:path";
+import { isDeepStrictEqual } from "node:util";
+import { official, type ServerResponse } from "@mcp-market/registry/catalog";
 
 /**
  * Post-deploy smoke test for the Netlify registry, the two skills cache
@@ -24,32 +24,64 @@ if (!baseUrl) {
   process.exit(2);
 }
 
-async function packageNames(): Promise<string[]> {
-  const fromArgs = args.filter(
-    (arg) => arg !== baseArg && !arg.startsWith("--"),
-  );
-  if (fromArgs.length > 0) return fromArgs;
+async function registryJson<T>(path: string): Promise<T> {
+  const response = await fetch(baseUrl + path, { signal: AbortSignal.timeout(20_000) });
+  if (!response.ok) throw new Error(`${path}: HTTP ${response.status}`);
+  return await response.json() as T;
+}
 
-  try {
-    const dir = join(process.cwd(), "registry-data", "packuments");
-    const files = (await readdir(dir)).filter((file) => file.endsWith(".json"));
-    const names: string[] = [];
-    for (const file of files) {
-      const packument = JSON.parse(
-        await readFile(join(dir, file), "utf8"),
-      ) as { name?: unknown };
-      if (typeof packument.name === "string") {
-        names.push(packument.name);
-      } else {
-        names.push(`@mcp-market/${file.slice(0, -".json".length)}`);
-      }
+interface Page {
+  servers: ServerResponse[];
+  metadata: { count: number; nextCursor?: string };
+}
+
+async function checkRegistry(): Promise<Map<string, string>> {
+  const packages = new Map<string, string>();
+  const seen = new Set<string>();
+  const query = new URLSearchParams({ version: "latest", limit: "1" });
+  for (;;) {
+    const page = await registryJson<Page>(`/v0.1/servers?${query}`);
+    if (page.metadata.count !== page.servers.length || page.servers.length > 1) {
+      throw new Error("Invalid Registry page");
     }
-    return names;
-  } catch {
-    throw new Error(
-      "no package names given and registry-data/packuments is missing",
-    );
+    for (const entry of page.servers) {
+      const { name, version } = entry.server;
+      const path = `/v0.1/servers/${encodeURIComponent(name)}/versions`;
+      const history = await registryJson<Page>(path);
+      const latest = await registryJson<ServerResponse>(path + "/latest");
+      const exact = await registryJson<ServerResponse>(path + "/" + encodeURIComponent(version));
+      const search = await registryJson<Page>(`/v0.1/servers?version=latest&search=${encodeURIComponent(name)}`);
+      if (!isDeepStrictEqual(latest, entry) || !isDeepStrictEqual(exact, entry) ||
+          !history.servers.some((r) => isDeepStrictEqual(r, entry)) ||
+          !search.servers.some((r) => isDeepStrictEqual(r, entry))) {
+        throw new Error(`${name}: Registry listing, search and version routes disagree`);
+      }
+      const meta = entry._meta[official];
+      const pkg = entry.server.packages?.[0];
+      if (!meta.isLatest || meta.status !== "active" || !pkg || pkg.registryType !== "npm" ||
+          pkg.transport.type !== "stdio" || pkg.version !== version || pkg.registryBaseUrl !== baseUrl + "/") {
+        throw new Error(`${name}: invalid release, npm version or public origin`);
+      }
+      const expected = { "@mcp-market/openspec": "OPENSPEC_SERVER_URL",
+        "@mcp-market/pstack-skills": "PSTACK_SERVER_URL" }[pkg.identifier];
+      if (expected && !pkg.environmentVariables.some((v) =>
+        v.name === expected && v.isRequired && v.default === pkg.registryBaseUrl)) {
+        throw new Error(`${name}: missing service URL default for ${expected}`);
+      }
+      if (packages.has(pkg.identifier)) throw new Error(`Duplicate latest: ${name}`);
+      packages.set(pkg.identifier, pkg.version);
+      pass(`Registry ${name}`, version);
+    }
+    const cursor = page.metadata.nextCursor;
+    if (!cursor) break;
+    if (seen.has(cursor)) throw new Error("Repeated Registry cursor");
+    seen.add(cursor);
+    query.set("cursor", cursor);
   }
+  if (!packages.size) throw new Error("Registry is empty");
+  const retired = await fetch(baseUrl + "/market.json", { signal: AbortSignal.timeout(15_000) });
+  if (retired.status !== 404) throw new Error("Legacy /market.json must be absent");
+  return packages;
 }
 
 interface Failure {
@@ -110,7 +142,9 @@ async function getPackument(name: string, encoded: boolean) {
   }
 }
 
-const names = await packageNames();
+const releases = await checkRegistry();
+const selected = args.filter((arg) => arg !== baseArg && !arg.startsWith("--"));
+const names = selected.length ? selected : [...releases.keys()];
 console.log(`checking ${names.length} package(s) at ${baseUrl}\n`);
 
 for (const name of names) {
@@ -127,6 +161,9 @@ for (const name of names) {
     continue;
   }
 
+  if (releases.get(name) !== latest || encoded["dist-tags"]?.latest !== latest) {
+    fail(`version ${name}`, "Registry and npm disagree");
+  }
   const tarball = versions[latest]?.dist?.tarball;
   if (typeof tarball !== "string" || tarball === "") {
     fail(`latest ${name}`, "no dist.tarball");
@@ -394,36 +431,6 @@ if (!args.includes("--no-market")) {
     }
   }
 
-  const market = await fetch(`${baseUrl}/market.json`, {
-    signal: AbortSignal.timeout(30_000),
-  }).catch(() => undefined);
-  if (!market) {
-    fail("market.json", "request failed");
-  } else if (!market.ok) {
-    fail("market.json", `HTTP ${market.status}`);
-  } else {
-    const body = (await market.json()) as {
-      packages?: Array<{
-        id?: string;
-        hasSkills?: boolean;
-        requiredEnv?: string[];
-        links?: { source?: string };
-      }>;
-    };
-    const openspec = body.packages?.find((pkg) => pkg.id === "openspec");
-    if (!openspec) {
-      fail("market.json openspec", "package is missing");
-    } else if (openspec.hasSkills !== true) {
-      fail("market.json openspec", "hasSkills is not true");
-    } else if (!openspec.requiredEnv?.includes("OPENSPEC_SERVER_URL")) {
-      fail("market.json openspec", "OPENSPEC_SERVER_URL is missing");
-    } else if (!openspec.links?.source?.includes("Fission-AI/OpenSpec")) {
-      fail("market.json openspec", "source link is missing");
-    } else {
-      pass("market.json", `${body.packages?.length ?? 0} packages`);
-    }
-  }
-
   const app = await fetch(`${baseUrl}/app.js`, {
     signal: AbortSignal.timeout(30_000),
   }).catch(() => undefined);
@@ -432,7 +439,12 @@ if (!args.includes("--no-market")) {
   } else if (!app.ok) {
     fail("market app.js", `HTTP ${app.status}`);
   } else {
-    pass("market app.js", `${app.headers.get("content-type") ?? "unknown"}`);
+    const code = await app.text();
+    if (!code.includes("/v0.1/servers") || code.includes("/market.json")) {
+      fail("market app.js", "expected the public Registry client");
+    } else {
+      pass("market app.js");
+    }
   }
 }
 

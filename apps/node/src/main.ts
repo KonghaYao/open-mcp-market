@@ -36,13 +36,16 @@ export interface StartServerOptions {
   port?: number;
   host?: string;
   data?: string;
+  publicBaseUrl?: string;
   pstack?: PstackOptions;
+  openspec?: PstackOptions;
 }
 
 export interface RunningServer {
   port: number;
   host: string;
   pstack?: PstackServer;
+  openspec?: PstackServer;
   close(): Promise<void>;
 }
 
@@ -88,22 +91,19 @@ function sendJson(
   response.end(text);
 }
 
-function createPstack(options: PstackOptions): PstackServer {
-  const repo = options.repo ?? process.env.PSTACK_REPO ?? "cursor/plugins";
-  const ref = options.ref ?? process.env.PSTACK_REF ?? "main";
+function createSkills(kind: "pstack" | "openspec", options: PstackOptions): PstackServer {
+  const env = (key: string) => process.env[`${kind.toUpperCase()}_${key}`];
+  const isPstack = kind === "pstack";
+  const ref = options.ref ?? env("REF") ?? "main";
   const source = {
-    repo,
+    repo: options.repo ?? env("REPO") ?? (isPstack ? "cursor/plugins" : "Fission-AI/OpenSpec"),
     ref,
-    path: options.path ?? process.env.PSTACK_PATH ?? "pstack/skills",
-    license: options.license ?? "MIT",
+    path: options.path ?? env("PATH") ?? (isPstack ? "pstack/skills" : "skills"),
+    license: options.license ?? env("LICENSE") ?? "MIT",
   };
   const storage = createStorage({
     driver: fsDriver({
-      base: resolve(
-        options.cacheDir ??
-          process.env.PSTACK_SERVER_CACHE_DIR ??
-          ".cache/pstack",
-      ),
+      base: resolve(options.cacheDir ?? env("SERVER_CACHE_DIR") ?? `.cache/${kind}`),
     }),
   });
   const upstream =
@@ -116,11 +116,10 @@ function createPstack(options: PstackOptions): PstackServer {
     storage,
     upstream,
     ref,
-    refreshIntervalMs:
-      options.refreshIntervalMs ??
-      Number(process.env.PSTACK_REFRESH_INTERVAL_MS ?? 0),
-    refreshSecret:
-      options.refreshSecret ?? process.env.PSTACK_REFRESH_SECRET,
+    routeBase: `/-/${kind}`,
+    cacheBase: env("CACHE_BASE") ?? `${kind}:v1`,
+    refreshIntervalMs: options.refreshIntervalMs ?? Number(env("REFRESH_INTERVAL_MS") ?? 0),
+    refreshSecret: options.refreshSecret ?? env("REFRESH_SECRET"),
     logger: (message, error) => {
       if (error === undefined) console.error(message);
       else console.error(message, error);
@@ -134,10 +133,12 @@ function createRequestHandler(
   dataDir: string,
   originHost: string,
   originPort: number,
+  publicBaseUrl?: string,
   pstack?: PstackServer,
+  openspec?: PstackServer,
 ) {
   const storage = createFsStorage(dataDir);
-  const registry = createRegistryHandler({ storage });
+  const registry = createRegistryHandler({ storage, publicBaseUrl });
 
   return async (
     request: IncomingMessage,
@@ -195,7 +196,9 @@ function createRequestHandler(
       webResponse =
         pstack && url.pathname.startsWith("/-/pstack/")
           ? await pstack.handle(webRequest)
-          : await registry(webRequest);
+          : openspec && url.pathname.startsWith("/-/openspec/")
+            ? await openspec.handle(webRequest)
+            : await registry(webRequest);
     } catch (error) {
       const message = error instanceof Error ? error.stack : String(error);
       console.error(`Node adapter error: ${message}`);
@@ -238,7 +241,7 @@ function createRequestHandler(
 }
 
 /**
- * Starts the local npm registry HTTP server.
+ * Starts the local MCP and npm registry HTTP server.
  */
 export async function startServer(
   options: StartServerOptions = {},
@@ -246,8 +249,12 @@ export async function startServer(
   const host = options.host ?? "127.0.0.1";
   const data = resolve(options.data ?? "registry-data");
   const port = options.port ?? 4321;
-  const pstack = options.pstack ? createPstack(options.pstack) : undefined;
-  const handler = createRequestHandler(data, host, port, pstack);
+  const pstack = options.pstack ? createSkills("pstack", options.pstack) : undefined;
+  const openspec = options.openspec ? createSkills("openspec", options.openspec) : undefined;
+  const handler = createRequestHandler(
+    data, host, port, options.publicBaseUrl ?? process.env.MCP_REGISTRY_PUBLIC_BASE_URL,
+    pstack, openspec,
+  );
 
   const server = createHttpServer((request, response) => {
     void handler(request, response).catch((error: unknown) => {
@@ -281,12 +288,15 @@ export async function startServer(
     await pstack?.ready();
   }
 
+  if (options.openspec?.waitForReady) await openspec?.ready();
+
   return {
     port: address.port,
     host,
     ...(pstack ? { pstack } : {}),
+    ...(openspec ? { openspec } : {}),
     close: async () => {
-      await pstack?.close();
+      await Promise.all([pstack?.close(), openspec?.close()]);
       await new Promise<void>((resolvePromise, rejectPromise) => {
         server.closeAllConnections();
         server.close((error) => {
@@ -324,6 +334,8 @@ function parseArgs(argv: string[]): StartServerOptions {
       options.host = next();
     } else if (argument === "--data") {
       options.data = next();
+    } else if (argument === "--openspec") {
+      options.openspec = {};
     } else if (argument === "--pstack") {
       pstack();
     } else if (argument === "--pstack-repo") {

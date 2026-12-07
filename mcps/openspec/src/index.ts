@@ -51,5 +51,6 @@ export default defineMcp({
     "OpenSpec Agent Skills（MIT，源自 Fission-AI/OpenSpec）：通过官方 MCP Skills 扩展提供，内容由技能缓存服务同步，MCP 客户端负责本地缓存。",
   skills,
   tools: [],
+  serviceUrlEnv: "OPENSPEC_SERVER_URL",
   requiredEnv: ["OPENSPEC_SERVER_URL"],
 });

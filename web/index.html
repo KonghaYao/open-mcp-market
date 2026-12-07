@@ -3,10 +3,10 @@
   <head>
     <meta charset="utf-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1" />
-    <title>MCP Market · 内部 MCP Registry</title>
+    <title>Peri MCP Market · MCP Registry</title>
     <meta
       name="description"
-      content="内部 MCP 市场：一个 registry 提供 MCP 服务、Agent Skills 与安装命令。"
+      content="浏览 Peri MCP Market 的服务与技能，使用标准 MCP Registry API 获取安装配置。"
     />
     <link
       rel="icon"
@@ -23,9 +23,10 @@
     </script>
   </head>
   <body>
+    <script id="release-notes" type="application/json">{}</script>
     <div class="app" id="app">
       <aside class="sidebar" id="sidebar">
-        <a class="brand" href="#/overview" aria-label="MCP Market 首页">
+        <a class="brand" href="#/overview" aria-label="Peri MCP Market 首页">
           <span class="brand-mark" aria-hidden="true">
             <svg viewBox="0 0 32 32" width="26" height="26">
               <rect width="32" height="32" rx="9" />
@@ -33,7 +34,7 @@
             </svg>
           </span>
           <span class="brand-text">
-            <strong>MCP Market</strong>
+            <strong>Peri MCP Market</strong>
             <small>registry + skills</small>
           </span>
         </a>
@@ -137,15 +138,15 @@
           <section class="view" data-view="overview">
             <div class="hero">
               <div class="hero-copy">
-                <div class="eyebrow"><span></span>Internal MCP Registry</div>
-                <h1>一个 registry，<br />装下所有 MCP 与 Agent Skills。</h1>
+                <div class="eyebrow"><span></span>MCP Registry · v0.1</div>
+                <h1>Peri MCP Market</h1>
                 <p>
-                  MCP 服务编译成自包含的 npm 包，技能通过官方 Skills 扩展随包或随服务分发。
-                  不用配置多个地址，也不用维护额外的部署。
+                  在 Peri 中添加本站的 Registry 地址，即可浏览并安装 MCP 服务。也可以复制固定版本的命令和配置，在其他客户端使用。
                 </p>
                 <div class="hero-actions">
                   <a class="btn btn-primary" href="#/mcps">浏览 MCP</a>
                   <a class="btn" href="#/install">快速开始</a>
+                  <a class="btn btn-ghost" href="/v0.1/servers?version=latest">Registry API ↗</a>
                   <button class="btn btn-ghost" id="hero-copy-registry" type="button">
                     复制 registry 地址
                   </button>
@@ -154,12 +155,10 @@
               <div class="hero-panel" aria-hidden="true">
                 <div class="hero-panel-head">
                   <span class="traffic"></span><span class="traffic"></span><span class="traffic"></span>
-                  <span class="hero-panel-title">~/.config/mcp</span>
+                  <span class="hero-panel-title">MCP Registry API</span>
                 </div>
-                <pre><code><span class="dim">$</span> npx -y \\
-  --@mcp-market:registry=<span class="accent" id="hero-registry">…</span> \\
-  @mcp-market/openspec@latest
-<span class="ok">✓</span> skills ready <span class="dim">· live manifest</span></code></pre>
+                <pre><code><span class="dim">GET</span> /v0.1/servers?version=latest
+<span class="accent" id="hero-registry">…</span></code></pre>
               </div>
             </div>
 
@@ -241,7 +240,7 @@
               <div>
                 <div class="eyebrow"><span></span>Get started</div>
                 <h1>接入方式</h1>
-                <p>三种方式指向同一个 registry：npx、MCP 客户端配置、项目依赖。</p>
+                <p>从 Registry 获取精确版本后，可用 npx、客户端配置或项目依赖接入。</p>
               </div>
             </div>
 
@@ -258,7 +257,7 @@
               </article>
               <article class="panel">
                 <div class="panel-head"><span class="step">03</span><h2>安装到项目</h2></div>
-                <p class="muted">作为 devDependency 固定版本；registry 只在安装时需要。</p>
+                <p class="muted">安装为固定版本的开发依赖。</p>
                 <div id="install-npm"></div>
               </article>
             </div>

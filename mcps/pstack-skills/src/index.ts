@@ -49,5 +49,6 @@ export default defineMcp({
     "pstack Agent Skills（MIT，Lauren Tan，源自 cursor/plugins）：通过官方 MCP Skills 扩展提供，内容由 pstack server 同步。",
   skills,
   tools: [],
+  serviceUrlEnv: "PSTACK_SERVER_URL",
   requiredEnv: ["PSTACK_SERVER_URL"],
 });

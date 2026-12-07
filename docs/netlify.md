@@ -1,6 +1,8 @@
 # 部署到 Netlify
 
-同一个站点承载两个运行面：
+同一个站点承载三类请求。
+
+- **MCP Registry** 通过 [v0.1 读取接口](registry.md) 提供列表、版本历史和精确安装声明。
 
 - **npm registry**：packument 与 tarball；
 - **技能缓存**：`/-/pstack/*` 与 `/-/openspec/*` 的 manifest 与 blob 路由。两个源
@@ -61,7 +63,7 @@ Netlify 不允许两个函数的 `path` 重叠，所以技能缓存路由没有�
 按路径分发，`/-/pstack`、`/-/openspec` 前缀分别交给对应 handler，其余交给 registry。
 tarball 通过 `config.preferStatic = true` 由 CDN 直接返回，不进入函数。
 `included_files` 只包含 `registry-data/**`，供函数读取 packument；冷启动不会扫描
-仓库其他目录。静态市场页 `web/` 也随发布目录部署，读取 `/market.json`、两个源的
+仓库其他目录。静态市场页 `web/` 也随发布目录部署，读取 `/v0.1/servers?version=latest`、两个源的
 manifest、`/-/pstack/health` 与按源的 blob 路由。
 
 ## 技能缓存数据面（pstack / openspec）
@@ -115,9 +117,8 @@ manifest、`/-/pstack/health` 与按源的 blob 路由。
 
 registry：
 
-- `MCP_REGISTRY_PUBLIC_BASE_URL`：覆盖 packument 中 `dist.tarball` 的 origin。
-  不设置时依次使用 `DEPLOY_PRIME_URL`、`URL`（Netlify 自动注入）。只有使用自定义
-  域名且希望 tarball 固定走该域名时才需要设置。
+- `MCP_REGISTRY_PUBLIC_BASE_URL`：统一覆盖 npm 源、tarball 和技能服务的公开基址。
+  不设置时依次使用 `DEPLOY_PRIME_URL`、`URL`（Netlify 自动注入）。正式发布建议显式设置长期稳定的域名。
 - `MCP_REGISTRY_DATA`：registry 数据目录，默认 `/var/task/registry-data`。
 
 技能缓存（都有默认值，通常不需要设置）。
@@ -183,8 +184,7 @@ pnpm verify:deploy https://mcp-market.netlify.app
 以及市场页：
 
 - `/` 返回市场页 HTML；
-- `/market.json` 包含 `openspec`，且 `hasSkills: true`、`requiredEnv` 含
-  `OPENSPEC_SERVER_URL`、`links.source` 指向 `Fission-AI/OpenSpec`；
+- 目录分页、搜索、历史、精确详情、latest 与 npm 版本一致，旧 `/market.json` 返回 404。
 - `/app.js` 返回 200。
 
 可用 `--no-pstack`、`--no-openspec`、`--no-market` 跳过对应检查。仍然可以手动确认：
@@ -194,13 +194,12 @@ curl -fsS https://mcp-market.netlify.app/-/pstack/manifest > /dev/null
 curl -fsS https://mcp-market.netlify.app/-/openspec/manifest > /dev/null
 curl -fsS https://mcp-market.netlify.app/-/pstack/health
 curl -fsS https://mcp-market.netlify.app/-/openspec/health
-curl -fsS https://mcp-market.netlify.app/market.json > /dev/null
+curl -fsS 'https://mcp-market.netlify.app/v0.1/servers?version=latest' > /dev/null
 curl -fsS https://mcp-market.netlify.app/ > /dev/null
 ```
 
 预期两个 manifest 都返回 200 且 `skills` 非空；两个 health 都返回
-`status: "ok"`，定时任务运行过后还会带 `refresh` 字段；`market.json` 包含
-`packages`；`/` 返回市场页 HTML。技能文件预览分别走
+`status: "ok"`，定时任务运行过后还会带 `refresh` 字段；目录响应包含 `servers` 和 `metadata`；`/` 返回市场页 HTML。技能文件预览分别走
 `/-/pstack/blobs/<sha256>` 与 `/-/openspec/blobs/<sha256>`，长度和 digest 应与
 对应 manifest 一致。
 

@@ -1,3 +1,5 @@
+import { catalogFile, serverName } from "@mcp-market/registry/catalog";
+import { contentVersion, nextCatalog } from "./releases.js";
 import { execFile } from "node:child_process";
 import { randomUUID } from "node:crypto";
 import {
@@ -64,6 +66,7 @@ export interface RegistrySkillSummary {
  * minimal shape the shell validates at startup.
  */
 export interface RegistryManifest extends McpManifest {
+  serviceUrlEnv?: string;
   hasSkills: boolean;
   /** Skills bundled with the package; empty for remote sources. */
   skills: RegistrySkillSummary[];
@@ -134,17 +137,6 @@ async function readPackument(file: string): Promise<Packument | null> {
     const message = error instanceof Error ? error.message : String(error);
     throw new Error(`Failed to read existing packument ${file}: ${message}`);
   }
-}
-
-function nextVersion(packument: Packument | null): string {
-  let latest = 0;
-  if (packument) {
-    for (const version of Object.keys(packument.versions ?? {})) {
-      const segment = Number(version.split(".")[2]);
-      if (Number.isFinite(segment)) latest = Math.max(latest, segment);
-    }
-  }
-  return `0.0.${Math.max(Date.now(), latest + 1)}`;
 }
 
 export function validateMcpDefinition(
@@ -296,12 +288,7 @@ function readLinks(value: unknown): Record<string, string> | undefined {
   return Object.keys(links).length > 0 ? links : undefined;
 }
 
-async function discoverMcpIds(rootDir: string, filter?: string): Promise<string[]> {
-  if (filter !== undefined && !ID_PATTERN.test(filter)) {
-    throw new Error(
-      `Invalid --filter value "${filter}": expected ${ID_PATTERN}`,
-    );
-  }
+async function discoverMcpIds(rootDir: string): Promise<string[]> {
   const mcpsDir = join(rootDir, "mcps");
   let entries;
   try {
@@ -326,12 +313,6 @@ async function discoverMcpIds(rootDir: string, filter?: string): Promise<string[
   }
   ids.sort();
 
-  if (filter !== undefined) {
-    if (!ids.includes(filter)) {
-      throw new Error(`No MCP named "${filter}" found under ${mcpsDir}`);
-    }
-    return [filter];
-  }
   if (ids.length === 0) {
     throw new Error(`No MCPs found under ${mcpsDir}`);
   }
@@ -537,7 +518,7 @@ async function buildOne(
       `Existing packument ${packumentPath} belongs to ${existing.name}, expected ${packageName}`,
     );
   }
-  const version = nextVersion(existing);
+
 
   const assetsSource = join(rootDir, "mcps", id, "src", "assets");
   const hasAssets = await pathExists(assetsSource);
@@ -577,11 +558,13 @@ async function buildOne(
   }
   validateMcpDefinition(definition, id);
 
+  if (definition.serviceUrlEnv !== undefined && !definition.requiredEnv?.includes(definition.serviceUrlEnv)) {
+    throw new Error(`MCP "${id}" serviceUrlEnv must be declared in requiredEnv`);
+  }
   const skillSummaries = await collectSkillSummaries(definition, id);
-  const manifest: McpManifest = {
+  const manifestFields = {
     id,
     packageName,
-    version,
     ...(definition.description !== undefined
       ? { description: definition.description }
       : {}),
@@ -589,15 +572,8 @@ async function buildOne(
     requiredEnv: [...(definition.requiredEnv ?? [])],
   };
 
-  await copyFile(shellBundle, join(distDir, "shell.mjs"));
-  await writeFile(
-    join(distDir, "manifest.json"),
-    `${JSON.stringify(manifest, null, 2)}\n`,
-  );
-
-  const packageJson = {
+  const packageFields = {
     name: packageName,
-    version,
     ...(definition.description !== undefined
       ? { description: definition.description }
       : {}),
@@ -611,6 +587,14 @@ async function buildOne(
     files: ["dist"],
     engines: { node: ">=22" },
   };
+  await copyFile(shellBundle, join(distDir, "shell.mjs"));
+  const version = await contentVersion(workDir, { manifestFields, packageFields, links, skillSummaries });
+  const manifest: McpManifest = { ...manifestFields, version };
+  const packageJson = { ...packageFields, version };
+  await writeFile(
+    join(distDir, "manifest.json"),
+    `${JSON.stringify(manifest, null, 2)}\n`,
+  );
   await writeFile(
     join(workDir, "package.json"),
     `${JSON.stringify(packageJson, null, 2)}\n`,
@@ -650,6 +634,10 @@ async function buildOne(
     id,
     filename,
   );
+  const previous = existing?.versions[version];
+  if (previous && previous.dist.integrity !== packed.integrity) {
+    throw new Error(`Refusing to overwrite immutable ${packageName}@${version} with different bytes`);
+  }
   await atomicCopyFile(renamedTarball, destinationTarball);
 
   const packument: Packument = {
@@ -690,6 +678,7 @@ async function buildOne(
 
   const registryManifest: RegistryManifest = {
     ...manifest,
+    ...(definition.serviceUrlEnv ? { serviceUrlEnv: definition.serviceUrlEnv } : {}),
     hasSkills: definition.skills !== undefined,
     skills: skillSummaries,
     ...(links !== undefined ? { links } : {}),
@@ -712,7 +701,7 @@ async function buildOne(
 
 /**
  * Compiles every `mcps/<id>/src/index.ts` into a self-contained npm package,
- * packs it, and publishes it into the local fake registry data directory.
+ * packs it, then atomically publishes the MCP discovery snapshot.
  */
 export async function buildRegistry(
   options: BuildRegistryOptions = {},
@@ -721,7 +710,11 @@ export async function buildRegistry(
   const registryDir = resolve(
     options.registryDir ?? join(rootDir, "registry-data"),
   );
-  const ids = await discoverMcpIds(rootDir, options.filter);
+  const internalIds = new Set(await discoverMcpIds(rootDir));
+  if (options.filter !== undefined && !internalIds.has(options.filter)) {
+    throw new Error(`No MCP named "${options.filter}" found under ${join(rootDir, "mcps")}`);
+  }
+  const ids = options.filter === undefined ? [...internalIds] : [options.filter];
   const stageRoot = await mkdtemp(join(tmpdir(), "mcp-market-build-"));
 
   try {
@@ -733,6 +726,11 @@ export async function buildRegistry(
       );
     }
     await mkdir(registryDir, { recursive: true });
+    const catalog = await nextCatalog(registryDir, internalIds, builds);
+    for (const row of catalog) {
+      if (serverName(row).length > 200) throw new Error(`Registry name too long: ${row.id}`);
+    }
+    await atomicWriteFile(join(registryDir, catalogFile), `${JSON.stringify(catalog, null, 2)}\n`);
     return { builds };
   } finally {
     await rm(stageRoot, { recursive: true, force: true });

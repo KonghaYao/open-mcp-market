@@ -20,6 +20,20 @@ beforeAll(async () => {
   await mkdir(join(registryRoot, "packuments"), { recursive: true });
   await mkdir(join(registryRoot, "tarballs", "echo"), { recursive: true });
   await writeFile(
+    join(registryRoot, "registry.json"),
+    JSON.stringify([{
+      id: "echo",
+      identifier: "@mcp-market/echo",
+      version: VERSION,
+      description: "Echo",
+      requiredEnv: [],
+      publishedAt: "2026-01-01T00:00:00Z",
+      updatedAt: "2026-01-01T00:00:00Z",
+      status: "active",
+      isLatest: true,
+    }]),
+  );
+  await writeFile(
     join(registryRoot, "packuments", "echo.json"),
     JSON.stringify({
       name: "@mcp-market/echo",
@@ -53,6 +67,23 @@ afterAll(async () => {
 });
 
 describe("netlify registry adapter", () => {
+  it("serves Registry discovery and exact versions from the same public origin as npm", async () => {
+    const get = (path: string) => handler(new Request("https://internal.test" + path));
+    const list = await get("/v0.1/servers?version=latest");
+    expect(list.status).toBe(200);
+    const { servers } = await list.json();
+    expect(servers).toHaveLength(1);
+    const { name, packages } = servers[0].server;
+    expect(packages[0]).toMatchObject({
+      registryBaseUrl: "https://preview.test/",
+      identifier: "@mcp-market/echo",
+      version: VERSION,
+    });
+    const exact = await get(`/v0.1/servers/${encodeURIComponent(name)}/versions/${VERSION}`);
+    expect(await exact.json()).toEqual(servers[0]);
+    expect((await get("/market.json")).status).toBe(404);
+  });
+
   it("serves packuments with the configured public base URL", async () => {
     const response = await handler(
       new Request("https://preview.test/@mcp-market%2fecho"),
@@ -128,7 +159,7 @@ describe("netlify dispatch", () => {
     expect(await pstack.text()).toBe("pstack");
 
     const registry = await dispatcher(
-      new Request("https://preview.test/market.json"),
+      new Request("https://preview.test/v0.1/servers"),
       {},
     );
     expect(await registry.text()).toBe("registry");

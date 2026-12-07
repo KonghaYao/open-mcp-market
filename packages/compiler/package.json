@@ -7,6 +7,7 @@
     ".": "./src/index.ts"
   },
   "dependencies": {
+    "@mcp-market/registry": "workspace:*",
     "@mcp-market/sdk": "workspace:*",
     "esbuild": "^0.28.2",
     "tar": "^7.5.2",

@@ -12,12 +12,13 @@
 
 它不读文件系统、不引用 `node:http`、不依赖进程内状态。`packages/registry/src/fs.ts` 是 Node 默认部署的存储实现，不应被 Workers bundle 引入。
 
-## 需要实现的两个读取操作
+## 需要实现的读取操作
 
 R2 版本只需实现同一个 `RegistryStorage`：
 
 | 接口 | R2 操作 | 说明 |
 | --- | --- | --- |
+| `getCatalog()` | `bucket.get("registry.json")` | 读取服务版本快照，缺失时目录返回 503 |
 | `getPackument(id)` | `bucket.get("packuments/<id>.json")` | 取不到返回 `null`；用 `arrayBuffer()` 转 `Uint8Array` |
 | `getTarball(id, filename)` | `bucket.head("tarballs/<id>/<filename>")` | 取 `size`；`null` 表示 404 |
 | `open()` | `bucket.get("tarballs/<id>/<filename>")` | 取 `body`（`ReadableStream`）；`null` 说明对象在 head 与 get 之间消失 |
@@ -27,13 +28,14 @@ R2 版本只需实现同一个 `RegistryStorage`：
 - `head` 只用于 HEAD 请求和 `Content-Length`，不能提供 body。
 - `getTarball()` 的 `open()` 应该每次重新 `get`，不要把单次 R2 body 缓存成全局状态；body 只能消费一次。
 - 路径安全仍由 handler 负责（一次 decode、拒绝二次编码/`..`/反斜杠、id 与 filename 规则）。R2 没有目录穿越，但不要把用户输入直接拼成前缀之外的 key。
-- 这两个函数返回 `null` 而不是抛异常，才能让 handler 输出标准 404。
+- 缺失的 npm 资源返回 `null` 而不是抛异常，才能让 handler 输出标准 404。
 
 ## 对象布局
 
 与本地 `registry-data/` 一一对应：
 
 ```text
+registry.json
 packuments/<id>.json
 tarballs/<id>/<id>-<version>.tgz
 ```
@@ -42,8 +44,9 @@ tarballs/<id>/<id>-<version>.tgz
 
 1. 先 `put` tarball；
 2. 再 `put` packument。
+3. 最后发布 `registry.json`。
 
-R2 单对象写入是原子的；两步之间如果失败，只会留下一个没有被 packument 引用的 tarball，不会出现“latest 指向不存在 tarball”的状态。重新构建会生成新版本，不需要覆盖旧 tarball。
+R2 单对象写入是原子的；两步之间如果失败，只会留下一个没有被 packument 引用的 tarball，不会出现“latest 指向不存在 tarball”的状态。相同输入可复用相同版本的 tarball。
 
 ## Worker 入口
 

@@ -1,9 +1,13 @@
+import { registryApi } from "./api.js";
+import { publicBase, type Release } from "./catalog.js";
+
 export interface TarballStream {
   size: number;
   open(): ReadableStream<Uint8Array>;
 }
 
 export interface RegistryStorage {
+  getCatalog?(): Promise<Release[] | null>;
   getPackument(id: string): Promise<Uint8Array | null>;
   getTarball(
     id: string,
@@ -13,7 +17,7 @@ export interface RegistryStorage {
 
 export interface RegistryHandlerOptions {
   storage: RegistryStorage;
-  /** Overrides the origin used when rewriting `dist.tarball`. */
+  /** Public base for Registry packages, service defaults and npm tarballs. */
   publicBaseUrl?: string;
 }
 
@@ -74,8 +78,7 @@ function decodedPath(request: Request): string | null {
 }
 
 function responseOrigin(request: Request, publicBaseUrl?: string): string {
-  if (publicBaseUrl) return publicBaseUrl.replace(/\/+$/, "");
-  return new URL(request.url).origin;
+  return publicBase(publicBaseUrl ?? new URL(request.url).origin);
 }
 
 function packumentResponse(
@@ -128,6 +131,7 @@ async function route(
   request: Request,
   options: RegistryHandlerOptions,
 ): Promise<Response> {
+  if (new URL(request.url).pathname.startsWith("/v0.1/")) return registryApi(request, options);
   const pathname = decodedPath(request);
   if (pathname === null) return notFound();
 
@@ -135,7 +139,7 @@ async function route(
 
   if (pathname === "/") {
     if (method !== "GET" && method !== "HEAD") return methodNotAllowed("GET, HEAD");
-    return json({ name: "mcp-market-registry", status: "ok" });
+    return new Response(null, { status: 307, headers: { location: "./v0.1/servers" } });
   }
 
   if (pathname === "/-/ping") {
@@ -185,7 +189,7 @@ async function route(
 }
 
 /**
- * Creates a Web-standard npm registry handler. The handler reads packuments and
+ * Creates a shared MCP and npm registry handler. It reads the catalog, packuments and
  * tarballs from the supplied storage and never exposes filesystem details.
  */
 export function createRegistryHandler(

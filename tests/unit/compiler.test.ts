@@ -34,7 +34,7 @@ describe("compiler output", () => {
     const packument = await readJson(packumentPath);
     expect(packument.name).toBe("@mcp-market/echo");
     expect(packument["dist-tags"].latest).toBe(version);
-    expect(version).toMatch(/^0\.0\.\d+$/);
+    expect(version).toMatch(/^0\.\d+\.\d+$/);
 
     const entry = packument.versions[version];
     expect(entry.name).toBe("@mcp-market/echo");
@@ -102,7 +102,7 @@ describe("compiler output", () => {
     }
   });
 
-  it("advances latest on rebuild and keeps old versions", async () => {
+  it("keeps the exact release and bytes on an unchanged rebuild", async () => {
     const previous = await readJson(packumentPath);
     const second = await buildRegistry({
       rootDir: repoRoot,
@@ -110,26 +110,14 @@ describe("compiler output", () => {
       registryDir: join(tempRoot, "registry-data"),
     });
     const nextVersion = second.builds[0]!.version;
-    expect(Number(nextVersion.split(".")[2])).toBeGreaterThan(
-      Number(version.split(".")[2]),
-    );
+    expect(nextVersion).toBe(version);
 
     const packument = await readJson(packumentPath);
     expect(packument["dist-tags"].latest).toBe(nextVersion);
     expect(packument.versions[version]).toEqual(previous.versions[version]);
     expect(packument.versions[nextVersion].version).toBe(nextVersion);
-    expect(Object.keys(packument.versions)).toHaveLength(2);
-
-    for (const current of [version, nextVersion]) {
-      const file = join(
-        tempRoot,
-        "registry-data",
-        "tarballs",
-        "echo",
-        `echo-${current}.tgz`,
-      );
-      expect((await stat(file)).isFile()).toBe(true);
-    }
+    expect(Object.keys(packument.versions)).toEqual([version]);
+    expect(await stat(tarballPath)).toBeTruthy();
   });
 
   it("rejects an unknown --filter target", async () => {

@@ -180,11 +180,12 @@ describe("registry tarballs", () => {
 
 describe("registry protocol surface", () => {
   it("answers ping, root and npm audit requests", async () => {
-    for (const path of ["/-/ping", "/"]) {
-      const response = await handler(new Request(`http://registry.test${path}`));
-      expect(response.status).toBe(200);
-      expect(await response.json()).toBeTruthy();
-    }
+    const root = await handler(new Request("http://registry.test/"));
+    expect(root.status).toBe(307);
+    expect(root.headers.get("location")).toBe("./v0.1/servers");
+    const ping = await handler(new Request("http://registry.test/-/ping"));
+    expect(ping.status).toBe(200);
+    expect(await ping.json()).toEqual({});
     const audit = await handler(
       new Request(
         "http://registry.test/-/npm/v1/security/advisories/bulk",

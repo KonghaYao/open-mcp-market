@@ -270,11 +270,15 @@ describe("pstack server", () => {
     const storage = createMemoryStorage();
     const cache = new PstackCache(storage, "pstack:v1", 1);
 
-    expect(await cache.acquireRefreshLock("first")).toBe(true);
-    expect(await cache.acquireRefreshLock("second")).toBe(false);
-
-    await new Promise((resolve) => setTimeout(resolve, 5));
-    expect(await cache.acquireRefreshLock("second")).toBe(true);
+    const clock = vi.spyOn(Date, "now").mockReturnValue(1000);
+    try {
+      expect(await cache.acquireRefreshLock("first")).toBe(true);
+      expect(await cache.acquireRefreshLock("second")).toBe(false);
+      clock.mockReturnValue(1001);
+      expect(await cache.acquireRefreshLock("second")).toBe(true);
+    } finally {
+      clock.mockRestore();
+    }
   });
 
   it("routeBase 可配置且旧路径不再提供 manifest、blob 与 health", async () => {

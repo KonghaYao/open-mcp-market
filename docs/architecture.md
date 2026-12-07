@@ -14,9 +14,9 @@
 
 | 运行面 | 入口 | 职责 |
 | --- | --- | --- |
-| 构建面 | `scripts/build-registry.ts` → `packages/compiler` | 扫描源码、编译、打包、写假 registry |
-| 分发面 | `apps/node` 或 `netlify/functions` → `packages/registry` | 只读 npm registry HTTP 服务 |
-| 技能缓存面 | `packages/pstack-server`（Netlify Functions + Blobs；`apps/node --pstack` 仅挂载 pstack） | 拉取两个 GitHub 技能源、写 unstorage 缓存、按 `routeBase`/`cacheBase` 提供 `/-/pstack/*` 与 `/-/openspec/*` |
+| 构建面 | `scripts/build-registry.ts` → `packages/compiler` | 扫描源码、编译、打包、写 npm 包与目录快照 |
+| 分发面 | `apps/node` 或 `netlify/functions` → `packages/registry` | MCP Registry v0.1 读取和 npm 分发 |
+| 技能缓存面 | `packages/pstack-server`（Netlify Functions + Blobs；Node 按需挂载两个源） | 拉取两个 GitHub 技能源、写 unstorage 缓存、按 `routeBase`/`cacheBase` 提供 `/-/pstack/*` 与 `/-/openspec/*` |
 | 执行面 | `packages/shell` → `dist/mcp.mjs` | 安装后的 stdio MCP 进程 |
 
 构建面与分发面没有共享内存；唯一的交接物是 `registry-data/`。执行面与分发面也没有运行时 RPC；普通 MCP 下载完成后完全在本地运行。`pstack-skills` 与 `openspec` 是例外：它们通过 HTTP 与技能缓存面同步 manifest 和 blob，不直接访问 GitHub。
@@ -102,7 +102,7 @@ flowchart TB
 
 ### 版本
 
-版本固定为 `0.0.<unix-ms>`。生成前读取已有 packument，取所有 `0.0.N` 的最大 `N`，使用 `max(Date.now(), N + 1)`，保证同一包内严格递增。没有 semver 范围、发布审批、回滚或灰度；每次构建都是新版本。
+版本从待发布内容计算。重复构建相同输入得到相同的精确版本。构建结束后原子写入 `registry-data/registry.json`，其中保存每个版本自己的依赖声明。读取接口、历史保留与迁移见 [Registry API](registry.md)。
 
 ### package.json
 
@@ -193,8 +193,7 @@ handler 抛错时：
 
 两个实例在 Netlify 上共用同一个 `netlify-blobs` store（`PSTACK_BLOBS_STORE`，默认
 `pstack`），所有 key 都带各自 `cacheBase` 前缀，因此不会互相覆盖。Netlify 上由同一个
-定时函数依次刷新两个源，每个源有独立的 refresh 锁和刷新状态；`apps/node --pstack`
-只创建 pstack 实例，因此本地只挂载 `/-/pstack/*`。
+定时函数依次刷新两个源，每个源有独立的 refresh 锁和刷新状态；Node 通过 `--pstack`、`--openspec` 分别启用。
 
 `createGitHubSkillUpstream()` 用 GitHub commits API 解析 ref（带 ETag，304 直接复用），
 再用 codeload tarball 拉取该 commit；`buildSnapshotFromArchive()` 只解包配置的 path
@@ -247,7 +246,7 @@ sequenceDiagram
   end
 ```
 
-HTTP 路由（Netlify 函数同时挂载两个源；`apps/node` 传 `--pstack` 时只挂载 pstack）：
+HTTP 路由（Netlify 函数同时挂载两个源；Node 按启动参数挂载）：
 
 | 方法 | 路径 | 说明 |
 | --- | --- | --- |
@@ -288,7 +287,9 @@ client 侧行为：
 - `PSTACK_SERVER_URL` / `OPENSPEC_SERVER_URL` 是对应客户端的必需环境变量，缺少时 shell 退出；
 - 不包含 server-only 代码，两个包内都只有 `dist/shell.mjs`、`dist/mcp.mjs`、`dist/manifest.json`；`pstack-skills` 额外带上游 MIT `LICENSE`，`openspec` 不带任何上游技能或许可证副本。
 
-## 6. 假 registry
+## 6. MCP Registry 与 npm 分发
+
+[标准目录](registry.md) 与 npm 路由共用处理器。前者按名称和版本查询快照，后者保留现有分发协议。下表列出分发路径。
 
 `createRegistryHandler({ storage, publicBaseUrl? })` 返回 `(Request) => Promise<Response>`。除日志外只使用 Web 标准 API，便于以后迁移到 Workers。
 
@@ -300,11 +301,11 @@ client 侧行为：
 | GET/HEAD | `/@mcp-market/<id>/-/<id>-<version>.tgz` | tarball |
 | GET/HEAD | `/-/ping` | `{}` |
 | POST | `/-/npm/v1/security/advisories/bulk` | `200 {}` |
-| GET/HEAD | `/` | 服务信息 |
+| GET/HEAD | `/` | Node 重定向至标准列表，Netlify 优先返回市场网页 |
 | 其他方法 | 已知路径 | `405` + `Allow` |
 | 任意 | 未知路径 | `404` JSON |
 
-### 路径解析
+### npm 路径解析
 
 1. 用 `decodeURIComponent(pathname)` 解码一次；
 2. 解码结果仍包含 `%2f`/`%2F`/`%5c`/`%5C` ⇒ 二次编码，404；
@@ -339,7 +340,7 @@ packument 响应头：`application/json; charset=utf-8`、`Cache-Control: no-cac
 ### 错误
 
 - 404 不能用 406 代替，否则 pacote 的 Accept 回退会中断。
-- 所有错误响应是 `{ "error": { "code", "message" } }`。
+- npm 错误响应是 `{ "error": { "code", "message" } }`。
 - 存储异常只记录服务端日志，响应固定 `internal_error`，不包含堆栈或路径。
 - audit 是刻意 no-op；内部平台不执行安全审计。
 
@@ -348,7 +349,7 @@ packument 响应头：`application/json; charset=utf-8`、`Cache-Control: no-cac
 `apps/node/src/main.ts`：
 
 - `node:http` 监听；CLI 参数 `--port`、`--host`、`--data`。
-- 传 `--pstack` 时在同一个端口挂载 `/-/pstack/*`，并启动 pstack server 的初始/周期 refresh；未传时完全不创建 pstack server。
+- `--openspec` 启用 OpenSpec。传 `--pstack` 时在同一个端口挂载 `/-/pstack/*`，并启动 pstack server 的初始/周期 refresh；未传时完全不创建 pstack server。
 - 默认端口 4321，默认 host `127.0.0.1`，默认数据目录 `./registry-data`。
 - 用 `Host` 头构造 Web `Request` URL。
 - POST body 最多 1 MB；超过返回 413。
@@ -370,7 +371,7 @@ packument 响应头：`application/json; charset=utf-8`、`Cache-Control: no-cac
 - unit pstack-server：冷启动 503、refresh 成功/notModified/up-to-date/force/locked、ETag 与条件请求、HEAD、blob、Bearer 鉴权、缓存 key 布局、`routeBase`、commit 不一致保护。
 - unit sdk-client：首次 200、`revalidateMs=0` 二次 304、长 TTL 不请求、网络回退、非法 manifest 不落盘、blob size/digest 校验、缓存命中不请求、baseUrl 去尾斜杠、自定义 `routeBase`。
 - unit package purity：client bundle 不含 GitHub/unstorage/pstack-server 标记，tarball 不含 `node_modules` 或 server 源码。
-- unit netlify dispatch：`/-/pstack` 与 `/-/openspec` 前缀分别进入对应 handler，`/market.json` 仍交给 registry。
+- unit netlify dispatch：`/-/pstack` 与 `/-/openspec` 前缀分别进入对应 handler，`/v0.1/servers` 交给 Registry。
 - e2e：真实 `npx` + 真实 `npm install`；pstack 子进程通过 HTTP 从本地 pstack server 同步技能，第二次在 registry 关闭后运行已安装 bin。
 
 E2E 不读取全局 npm 配置：临时 `.npmrc`、临时 cache、临时 userconfig，scope 指向 `127.0.0.1:<port>`。

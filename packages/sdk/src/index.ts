@@ -79,6 +79,8 @@ export interface McpDefinition {
   readonly skillsBaseUri?: string;
   /** Environment variable names that must be present before the MCP starts. */
   readonly requiredEnv?: readonly string[];
+  /** A required URL whose public default is the origin serving this package. */
+  readonly serviceUrlEnv?: string;
 }
 
 export interface ToolManifest {
@@ -172,6 +174,9 @@ export function defineMcp(definition: McpDefinition): McpDefinition {
     }
   }
 
+  if (definition.serviceUrlEnv !== undefined && !definition.requiredEnv?.includes(definition.serviceUrlEnv)) {
+    throw new Error(`@mcp-market/sdk: MCP "${definition.name}" serviceUrlEnv must be a required environment variable`);
+  }
   const skills: unknown = definition.skills;
   if (skills !== undefined) {
     const source = skills as Partial<SkillSource> | null;

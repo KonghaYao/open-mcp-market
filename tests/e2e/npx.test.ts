@@ -6,6 +6,7 @@ import { promisify } from "node:util";
 import { Client } from "@modelcontextprotocol/client";
 import { StdioClientTransport } from "@modelcontextprotocol/client/stdio";
 import { SkillsClient } from "@modelcontextprotocol/client/ext/skills";
+import type { ServerResponse } from "@mcp-market/registry/catalog";
 import { buildRegistry } from "@mcp-market/compiler";
 import { startServer, type RunningServer } from "@mcp-market/node";
 import {
@@ -63,12 +64,17 @@ async function assertEchoWorks(
 
 beforeAll(async () => {
   tempRoot = await makeTempDir("mcp-e2e-");
-  await buildRegistry({ rootDir: repoRoot, filter: "echo" });
-  await buildRegistry({ rootDir: repoRoot, filter: "pstack-skills" });
+  const data = join(tempRoot, "registry-data");
+  await buildRegistry({ rootDir: repoRoot, registryDir: data });
   server = await startServer({
     port: 0,
     host: "127.0.0.1",
-    data: join(repoRoot, "registry-data"),
+    data,
+    openspec: {
+      upstream: createFakeSkillUpstream(),
+      waitForReady: true,
+      cacheDir: join(tempRoot, "openspec-server-cache"),
+    },
     pstack: {
       upstream: createFakeSkillUpstream(),
       waitForReady: true,
@@ -108,6 +114,37 @@ afterAll(async () => {
 });
 
 describe("real npm/npx end-to-end", () => {
+  it("discovers an exact release and starts it with no preconfigured npm scope", async () => {
+    const page = await (await fetch(registryUrl + "v0.1/servers?search=echo&version=latest")).json();
+    const name = encodeURIComponent(page.servers[0].server.name);
+    const entry = await (await fetch(`${registryUrl}v0.1/servers/${name}/versions/latest`)).json() as ServerResponse;
+    const pkg = entry.server.packages![0]!;
+    expect(pkg.registryBaseUrl).toBe(registryUrl);
+    const isolated = join(tempRoot, "consumer");
+    await mkdir(isolated);
+    await assertEchoWorks(new StdioClientTransport({
+      command: pkg.runtimeHint,
+      args: ["-y", `--@mcp-market:registry=${pkg.registryBaseUrl}`, `${pkg.identifier}@${pkg.version}`],
+      cwd: isolated,
+      env: {
+        ...npmEnv,
+        npm_config_cache: join(isolated, "cache"),
+        npm_config_userconfig: join(isolated, "empty.npmrc"),
+        npm_config_registry: "http://127.0.0.1:1/",
+      },
+      stderr: "pipe",
+    }), "registry discovery");
+  });
+
+  it("exposes both service URL defaults and serves the corresponding manifests", async () => {
+    for (const [id, route] of [["openspec", "openspec"], ["pstack-skills", "pstack"]]) {
+      const entry = await (await fetch(`${registryUrl}v0.1/servers/io.github.konghayao%2F${id}/versions/latest`)).json();
+      const input = entry.server.packages[0].environmentVariables[0];
+      expect(input).toMatchObject({ name: route.toUpperCase() + "_SERVER_URL", isRequired: true, default: registryUrl });
+      expect((await fetch(`${input.default}-/${route}/manifest`)).status).toBe(200);
+    }
+  });
+
   it("runs @mcp-market/echo@latest through npx and the official client", async () => {
     await assertEchoWorks(
       new StdioClientTransport({
