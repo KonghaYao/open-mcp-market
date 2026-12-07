@@ -5,7 +5,7 @@ The OpenSpec Agent Skills served by this MCP come from:
 - Repository: https://github.com/Fission-AI/OpenSpec
 - Path: `skills/`
 - Ref: `main`
-- Locked preview commit: `2826b8889e5223a9a8095d4428b60b56597e1020`
+- Locked preview commit: `7413e4142d8e1639f03dd718f654b771cc2b874d`
 - License: MIT
 
 This repository does **not** vendor the skill files. `mcps/openspec` is a thin
