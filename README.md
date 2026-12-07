@@ -236,7 +236,7 @@ PSTACK_SERVER_URL=http://127.0.0.1:4321/ \
 `netlify.toml` 使用 `pnpm build:netlify`，发布目录 `dist/netlify`，函数目录
 `netlify/functions`：
 
-- 函数 `registry` 提供完整的 npm registry 协议；tarball 由
+- 函数 `api`（`netlify/functions/api.mjs`）提供完整的 npm registry 协议；tarball 由
   `scripts/build-netlify.ts` 复制到 `dist/netlify/@mcp-market/<id>/-/`，由 CDN
   直接返回（`_headers` 设 immutable），不经过函数。
 - 同一个函数按路径分发 pstack 路由（`/-/pstack/*`），数据存放在 Netlify Blobs；

@@ -26,14 +26,6 @@ const functions = [
     source: join(rootDir, "netlify", "refresh-pstack.ts"),
     output: join(functionDir, "pstack-refresh.mjs"),
   },
-  {
-    source: join(rootDir, "netlify", "probe.ts"),
-    output: join(functionDir, "probe3.mjs"),
-  },
-  {
-    source: join(rootDir, "netlify", "probe2.ts"),
-    output: join(functionDir, "probe2.mjs"),
-  },
 ];
 
 async function requireDirectory(directory: string, label: string): Promise<void> {

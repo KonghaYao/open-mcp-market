@@ -32,8 +32,12 @@
 
 | 入口 | 产物 | 配置 |
 | --- | --- | --- |
-| `netlify/server.ts` | `netlify/functions/registry.mjs` | `path: "/*"`、`preferStatic: true` |
-| `netlify/refresh-pstack.ts` | `netlify/functions/refresh-pstack.mjs` | `schedule: "*/15 * * * *"` |
+| `netlify/server.ts` | `netlify/functions/api.mjs` | `path: "/*"`、`preferStatic: true` |
+| `netlify/refresh-pstack.ts` | `netlify/functions/pstack-refresh.mjs` | `schedule: "*/15 * * * *"` |
+
+函数名刻意不复用旧名字（例如 `registry`）。Netlify 曾出现按函数名复用旧构建产物的问题，
+改名后重新发布即可绕开；构建脚本也会先清掉 `netlify/functions/*.mjs`，避免热构建目录
+里的旧产物被一起上传。
 
 函数入口预打包是必要的：Netlify 自己的打包器会把 workspace 包（如
 `@mcp-market/registry`、`@mcp-market/pstack-server`）当作外部依赖，运行时再去
