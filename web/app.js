@@ -17,6 +17,12 @@ const SKILL_SOURCES = [
     short: "blender",
     routeBase: "/-/blender",
   },
+  {
+    id: "peri-skills",
+    label: "@mcp-market/peri-skills",
+    short: "peri",
+    routeBase: "/-/peri",
+  },
 ];
 
 const state = {

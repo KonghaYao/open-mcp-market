@@ -35,9 +35,9 @@ curl -fsS "$BASE/v0.1/servers/io.github.konghayao%2Fopenspec/versions/latest"
 ```
 
 1. 客户端读取 `server.name`、`server.version` 和 `_meta["io.modelcontextprotocol.registry/official"]` 中的 `status`、`isLatest`、时间戳。展示和安装时检查状态。
-2. 每个可安装版本都提供一个 `packages[]` 条目。`registryType=npm`，`transport.type=stdio`，`runtimeHint=npx`。目前仓库的四个 MCP 均通过 stdio 运行。技能缓存使用 HTTP，但这些地址不是 Streamable HTTP MCP 端点。
+2. 每个可安装版本都提供一个 `packages[]` 条目。`registryType=npm`，`transport.type=stdio`，`runtimeHint=npx`。目前仓库的五个 MCP 均通过 stdio 运行。技能缓存使用 HTTP，但这些地址不是 Streamable HTTP MCP 端点。
 3. `registryBaseUrl` 指向本部署提供的 npm 包源。把 `--@mcp-market:registry=<registryBaseUrl>` 放在包规格前，包规格由 `identifier`、`@` 和精确 `version` 组成。这样调用只改变该 scope 的下载来源。禁止把目录路径 `/v0.1` 拼入 npm 源。
-4. `requiredEnv` 映射为标准 `environmentVariables`。内置的三个技能客户端不声明 URL 环境变量：部署基址在构建期写入 bundle，条目的 `environmentVariables` 为空。SDK 的 `serviceUrlEnv` 仍可供需要由 Registry 公布默认值的包使用；调用方需将默认值或用户提供值传给子进程。
+4. `requiredEnv` 映射为标准 `environmentVariables`。内置的四个技能客户端不声明 URL 环境变量：部署基址在构建期写入 bundle，条目的 `environmentVariables` 为空。SDK 的 `serviceUrlEnv` 仍可供需要由 Registry 公布默认值的包使用；调用方需将默认值或用户提供值传给子进程。
 5. 对外接口无需任何 Peri 私有字段。客户端自行保存安装来源，决定何时手动更新。
 
 | 内部定义 | npm 标识 | 必填环境 |
@@ -46,6 +46,7 @@ curl -fsS "$BASE/v0.1/servers/io.github.konghayao%2Fopenspec/versions/latest"
 | openspec | `@mcp-market/openspec` | 无（服务基址构建期内置） |
 | pstack-skills | `@mcp-market/pstack-skills` | 无（服务基址构建期内置） |
 | blender-skills | `@mcp-market/blender-skills` | 无（服务基址构建期内置） |
+| peri-skills | `@mcp-market/peri-skills` | 无（服务基址构建期内置） |
 
 ## 路由迁移
 
@@ -55,7 +56,7 @@ curl -fsS "$BASE/v0.1/servers/io.github.konghayao%2Fopenspec/versions/latest"
 | Node 根路径服务信息 | 307 跳转到标准列表 |
 | Netlify 根页面 | 保留 HTML 和技能预览。工具摘要、展示链接按包和精确版本嵌入 HTML，不参与目录发现或安装 |
 | npm 客户端 | 保留 scoped packument、压缩包下载、ping 和原有 audit 兼容响应 |
-| pstack、OpenSpec 与 Blender | 保留 manifest、按摘要读取 blob、健康检查及受保护的刷新路径。它们服务于技能同步 |
+| pstack、OpenSpec、Blender 与 Peri | 保留 manifest、按摘要读取 blob、健康检查及受保护的刷新路径。它们服务于技能同步 |
 
 ## 版本、迁移与运维
 
@@ -66,8 +67,8 @@ curl -fsS "$BASE/v0.1/servers/io.github.konghayao%2Fopenspec/versions/latest"
 - 升级时先完整执行 `pnpm build:registry`。历史 npm 包保持原下载路径。旧构建缺少逐版依赖快照，目录不会用今天的环境声明冒充旧版本。
 - 保留 `registry-data` 的部署可提供仍有包文件的历史记录和下架标记。过滤构建保留其他已构建的内部条目。完整构建应在独立输出目录完成，再切换部署，避免并发写同一目录。
 - 干净构建只保证当前版本，时间戳反映该快照的生成时间。需要跨部署持续提供旧版本或增量同步时，须持久保留上次的目录与包产物。相同内容可复现精确版本，已移除的包仍可能无法重新下载。
-- 生产建议显式设置 `MCP_REGISTRY_PUBLIC_BASE_URL` 为稳定 HTTPS 基址。该值统一用于 npm 源、tarball，并在构建期写入三个技能客户端的 bundle。反向代理须校验 Host，保留编码路径，挂载子路径时先剥离对应前缀。不要把复用的预览站点域名写入生产配置。
-- Node 上启动 `node dist/node.mjs --pstack --openspec --blender` 才能同时提供三个技能源。Netlify 默认挂载三者。不要把需要保密的包或文件放进匿名市场。
+- 生产建议显式设置 `MCP_REGISTRY_PUBLIC_BASE_URL` 为稳定 HTTPS 基址。该值统一用于 npm 源、tarball，并在构建期写入四个技能客户端的 bundle。反向代理须校验 Host，保留编码路径，挂载子路径时先剥离对应前缀。不要把复用的预览站点域名写入生产配置。
+- Node 上启动 `node dist/node.mjs --pstack --openspec --blender --peri` 才能同时提供四个技能源。Netlify 默认挂载四者。peri 源只同步 `KonghaYao/peri` 的 `langfuse`。不要把需要保密的包或文件放进匿名市场。
 
 ## 验证
 
@@ -78,4 +79,4 @@ pnpm build:netlify
 pnpm verify:deploy https://market.example.org
 ```
 
-部署验证从远端目录发现包，逐页核对搜索、历史、最新、精确版本、旧路径下线、npm 两种路径和 tarball，再检查技能与网页。纯 Node 可加 `--no-market` 跳过 HTML 检查。没有启用技能路由时可另加 `--no-pstack --no-openspec --no-blender` 做目录联调。正式验收需对实际部署执行适用的完整检查。
+部署验证从远端目录发现包，逐页核对搜索、历史、最新、精确版本、旧路径下线、npm 两种路径和 tarball，再检查技能与网页。纯 Node 可加 `--no-market` 跳过 HTML 检查。没有启用技能路由时可另加 `--no-pstack --no-openspec --no-blender --no-peri` 做目录联调。正式验收需对实际部署执行适用的完整检查。

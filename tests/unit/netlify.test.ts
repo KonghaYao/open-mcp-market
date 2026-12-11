@@ -123,7 +123,7 @@ describe("netlify registry adapter", () => {
 });
 
 describe("netlify dispatch", () => {
-  it("routes pstack, openspec and blender prefixes to their own handlers", async () => {
+  it("routes pstack, openspec, blender and peri prefixes to their own handlers", async () => {
     const calls: string[] = [];
     const dispatcher = createDispatcher({
       registry: async () => {
@@ -141,6 +141,10 @@ describe("netlify dispatch", () => {
       blender: async () => {
         calls.push("blender");
         return new Response("blender");
+      },
+      peri: async () => {
+        calls.push("peri");
+        return new Response("peri");
       },
     });
 
@@ -174,6 +178,18 @@ describe("netlify dispatch", () => {
     );
     expect(await blenderHealth.text()).toBe("blender");
 
+    const peri = await dispatcher(
+      new Request("https://preview.test/-/peri/manifest"),
+      {},
+    );
+    expect(await peri.text()).toBe("peri");
+
+    const periHealth = await dispatcher(
+      new Request("https://preview.test/-/peri/health"),
+      {},
+    );
+    expect(await periHealth.text()).toBe("peri");
+
     const registry = await dispatcher(
       new Request("https://preview.test/v0.1/servers"),
       {},
@@ -186,6 +202,8 @@ describe("netlify dispatch", () => {
       "pstack",
       "blender",
       "blender",
+      "peri",
+      "peri",
       "registry",
     ]);
   });

@@ -1,5 +1,5 @@
 import { createNetlifyRegistryHandler } from "./registry-handler.js";
-import { handleBlender, handleOpenspec, handlePstack } from "./pstack.js";
+import { handleBlender, handleOpenspec, handlePeri, handlePstack } from "./pstack.js";
 import { createDispatcher } from "./dispatch.js";
 
 const handler = createDispatcher({
@@ -7,6 +7,7 @@ const handler = createDispatcher({
   pstack: handlePstack,
   openspec: handleOpenspec,
   blender: handleBlender,
+  peri: handlePeri,
 });
 
 export default handler;

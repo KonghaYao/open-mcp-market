@@ -26,6 +26,8 @@ export interface PstackOptions {
   token?: string;
   refreshIntervalMs?: number;
   refreshSecret?: string;
+  /** Restrict the upstream snapshot to these top-level skill directories. */
+  include?: readonly string[];
   /** Test hook: replace the GitHub upstream with a deterministic one. */
   upstream?: SkillUpstream;
   /** Wait for the first refresh before returning from startServer(). */
@@ -40,6 +42,7 @@ export interface StartServerOptions {
   pstack?: PstackOptions;
   openspec?: PstackOptions;
   blender?: PstackOptions;
+  peri?: PstackOptions;
 }
 
 export interface RunningServer {
@@ -48,6 +51,7 @@ export interface RunningServer {
   pstack?: PstackServer;
   openspec?: PstackServer;
   blender?: PstackServer;
+  peri?: PstackServer;
   close(): Promise<void>;
 }
 
@@ -93,13 +97,36 @@ function sendJson(
   response.end(text);
 }
 
-type SkillKind = "pstack" | "openspec" | "blender";
+type SkillKind = "pstack" | "openspec" | "blender" | "peri";
 
-const SKILL_DEFAULTS: Record<SkillKind, { repo: string; path: string }> = {
+const SKILL_DEFAULTS: Record<
+  SkillKind,
+  {
+    repo: string;
+    path: string;
+    license?: string;
+    include?: readonly string[];
+  }
+> = {
   pstack: { repo: "cursor/plugins", path: "pstack/skills" },
   openspec: { repo: "Fission-AI/OpenSpec", path: "skills" },
   blender: { repo: "EL4CTEO/blender-skills", path: "skills" },
+  peri: {
+    repo: "KonghaYao/peri",
+    path: ".claude/skills",
+    license: "Apache-2.0",
+    include: ["langfuse"],
+  },
 };
+
+function parseInclude(raw: string | undefined): readonly string[] | undefined {
+  if (raw === undefined) return undefined;
+  const names = raw
+    .split(",")
+    .map((name) => name.trim())
+    .filter((name) => name !== "");
+  return names.length > 0 ? names : undefined;
+}
 
 function createSkills(kind: SkillKind, options: PstackOptions): PstackServer {
   const env = (key: string) => process.env[`${kind.toUpperCase()}_${key}`];
@@ -109,8 +136,10 @@ function createSkills(kind: SkillKind, options: PstackOptions): PstackServer {
     repo: options.repo ?? env("REPO") ?? defaults.repo,
     ref,
     path: options.path ?? env("PATH") ?? defaults.path,
-    license: options.license ?? env("LICENSE") ?? "MIT",
+    license: options.license ?? env("LICENSE") ?? defaults.license ?? "MIT",
   };
+  const include =
+    options.include ?? parseInclude(env("SKILLS")) ?? defaults.include;
   const storage = createStorage({
     driver: fsDriver({
       base: resolve(options.cacheDir ?? env("SERVER_CACHE_DIR") ?? `.cache/${kind}`),
@@ -120,6 +149,7 @@ function createSkills(kind: SkillKind, options: PstackOptions): PstackServer {
     options.upstream ??
     createGitHubSkillUpstream({
       ...source,
+      ...(include ? { include } : {}),
       token: options.token ?? process.env.GITHUB_TOKEN,
     });
   const server = createPstackServer({
@@ -147,6 +177,7 @@ function createRequestHandler(
   pstack?: PstackServer,
   openspec?: PstackServer,
   blender?: PstackServer,
+  peri?: PstackServer,
 ) {
   const storage = createFsStorage(dataDir);
   const registry = createRegistryHandler({ storage, publicBaseUrl });
@@ -211,7 +242,9 @@ function createRequestHandler(
             ? await openspec.handle(webRequest)
             : blender && url.pathname.startsWith("/-/blender/")
               ? await blender.handle(webRequest)
-              : await registry(webRequest);
+              : peri && url.pathname.startsWith("/-/peri/")
+                ? await peri.handle(webRequest)
+                : await registry(webRequest);
     } catch (error) {
       const message = error instanceof Error ? error.stack : String(error);
       console.error(`Node adapter error: ${message}`);
@@ -265,9 +298,10 @@ export async function startServer(
   const pstack = options.pstack ? createSkills("pstack", options.pstack) : undefined;
   const openspec = options.openspec ? createSkills("openspec", options.openspec) : undefined;
   const blender = options.blender ? createSkills("blender", options.blender) : undefined;
+  const peri = options.peri ? createSkills("peri", options.peri) : undefined;
   const handler = createRequestHandler(
     data, host, port, options.publicBaseUrl ?? process.env.MCP_REGISTRY_PUBLIC_BASE_URL,
-    pstack, openspec, blender,
+    pstack, openspec, blender, peri,
   );
 
   const server = createHttpServer((request, response) => {
@@ -306,14 +340,22 @@ export async function startServer(
 
   if (options.blender?.waitForReady) await blender?.ready();
 
+  if (options.peri?.waitForReady) await peri?.ready();
+
   return {
     port: address.port,
     host,
     ...(pstack ? { pstack } : {}),
     ...(openspec ? { openspec } : {}),
     ...(blender ? { blender } : {}),
+    ...(peri ? { peri } : {}),
     close: async () => {
-      await Promise.all([pstack?.close(), openspec?.close(), blender?.close()]);
+      await Promise.all([
+        pstack?.close(),
+        openspec?.close(),
+        blender?.close(),
+        peri?.close(),
+      ]);
       await new Promise<void>((resolvePromise, rejectPromise) => {
         server.closeAllConnections();
         server.close((error) => {
@@ -355,6 +397,8 @@ function parseArgs(argv: string[]): StartServerOptions {
       options.openspec = {};
     } else if (argument === "--blender") {
       options.blender = {};
+    } else if (argument === "--peri") {
+      options.peri = {};
     } else if (argument === "--pstack") {
       pstack();
     } else if (argument === "--pstack-repo") {
@@ -398,6 +442,11 @@ if (isMain) {
     if (options.blender) {
       console.log(
         `blender server enabled (repo: ${options.blender.repo ?? process.env.BLENDER_REPO ?? "EL4CTEO/blender-skills"}, cache: ${resolve(options.blender.cacheDir ?? process.env.BLENDER_SERVER_CACHE_DIR ?? ".cache/blender")})`,
+      );
+    }
+    if (options.peri) {
+      console.log(
+        `peri server enabled (repo: ${options.peri.repo ?? process.env.PERI_REPO ?? "KonghaYao/peri"}, cache: ${resolve(options.peri.cacheDir ?? process.env.PERI_SERVER_CACHE_DIR ?? ".cache/peri")})`,
       );
     }
     const shutdown = (signal: string): void => {

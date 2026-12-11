@@ -4,11 +4,11 @@ import { gunzipSync } from "node:zlib";
 import { official, type ServerResponse } from "@mcp-market/registry/catalog";
 
 /**
- * Post-deploy smoke test for the Netlify registry, the three skills cache
+ * Post-deploy smoke test for the Netlify registry, the four skills cache
  * sources, and the static market page.
  *
  *   pnpm verify:deploy https://<site>.netlify.app [--no-pstack] [--no-openspec]
- *     [--no-blender] [--no-market] [@scope/pkg ...]
+ *     [--no-blender] [--no-peri] [--no-market] [@scope/pkg ...]
  *
  * Checks both scoped packument spellings, the rewritten tarball URL, the
  * static tarball (content type, cache header, gzip magic), all skills
@@ -20,7 +20,7 @@ const baseArg = args.find((arg) => !arg.startsWith("--"));
 const baseUrl = (baseArg ?? "").replace(/\/+$/, "");
 if (!baseUrl) {
   console.error(
-    "usage: pnpm verify:deploy https://<site>.netlify.app [--no-pstack] [--no-openspec] [--no-blender] [--no-market] [@scope/pkg ...]",
+    "usage: pnpm verify:deploy https://<site>.netlify.app [--no-pstack] [--no-openspec] [--no-blender] [--no-peri] [--no-market] [@scope/pkg ...]",
   );
   process.exit(2);
 }
@@ -65,7 +65,8 @@ async function checkRegistry(): Promise<Map<string, string>> {
       }
       const skillClient = pkg.identifier === "@mcp-market/openspec" ||
         pkg.identifier === "@mcp-market/pstack-skills" ||
-        pkg.identifier === "@mcp-market/blender-skills";
+        pkg.identifier === "@mcp-market/blender-skills" ||
+        pkg.identifier === "@mcp-market/peri-skills";
       if (skillClient && pkg.environmentVariables.length > 0) {
         throw new Error(`${name}: skill client must not declare environment variables`);
       }
@@ -232,7 +233,8 @@ for (const name of names) {
   if (
     name === "@mcp-market/openspec" ||
     name === "@mcp-market/pstack-skills" ||
-    name === "@mcp-market/blender-skills"
+    name === "@mcp-market/blender-skills" ||
+    name === "@mcp-market/peri-skills"
   ) {
     const bundle = gunzipSync(bytes).toString("utf8");
     if (!bundle.includes(baseUrl)) {
@@ -318,6 +320,12 @@ const skillSources: SkillSourceCheck[] = [
     routeBase: "/-/blender",
     repo: "EL4CTEO/blender-skills",
     minSkills: 20,
+  },
+  {
+    key: "peri",
+    routeBase: "/-/peri",
+    repo: "KonghaYao/peri",
+    minSkills: 1,
   },
 ].filter((source) => !args.includes(`--no-${source.key}`));
 

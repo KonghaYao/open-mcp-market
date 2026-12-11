@@ -8,6 +8,7 @@ export interface NetlifyHandlers {
   pstack(request: Request): Promise<Response>;
   openspec(request: Request): Promise<Response>;
   blender(request: Request): Promise<Response>;
+  peri(request: Request): Promise<Response>;
 }
 
 export function createDispatcher(handlers: NetlifyHandlers) {
@@ -21,6 +22,9 @@ export function createDispatcher(handlers: NetlifyHandlers) {
     }
     if (pathname === "/-/blender" || pathname.startsWith("/-/blender/")) {
       return await handlers.blender(request);
+    }
+    if (pathname === "/-/peri" || pathname.startsWith("/-/peri/")) {
+      return await handlers.peri(request);
     }
     return await handlers.registry(request, context);
   };

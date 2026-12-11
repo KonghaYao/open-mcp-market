@@ -2,6 +2,7 @@ import type { RefreshResult } from "@mcp-market/pstack-server";
 import {
   blenderRuntime,
   openspecRuntime,
+  periRuntime,
   pstackRuntime,
   type RefreshStatus,
   type SkillRuntime,
@@ -33,6 +34,7 @@ export default async function refresh(): Promise<Response> {
     pstack?: RefreshResult;
     openspec?: RefreshResult;
     blender?: RefreshResult;
+    peri?: RefreshResult;
   } = {};
   const failures: string[] = [];
 
@@ -40,6 +42,7 @@ export default async function refresh(): Promise<Response> {
     { key: "pstack", runtime: pstackRuntime },
     { key: "openspec", runtime: openspecRuntime },
     { key: "blender", runtime: blenderRuntime },
+    { key: "peri", runtime: periRuntime },
   ] as const;
 
   for (const { key, runtime } of runtimes) {
@@ -76,6 +79,7 @@ export default async function refresh(): Promise<Response> {
       pstack: results.pstack,
       openspec: results.openspec,
       blender: results.blender,
+      peri: results.peri,
     }),
     { headers: { "content-type": "application/json; charset=utf-8" } },
   );

@@ -248,6 +248,12 @@ importers:
         specifier: workspace:*
         version: link:../../packages/sdk
 
+  mcps/peri-skills:
+    dependencies:
+      '@mcp-market/sdk':
+        specifier: workspace:*
+        version: link:../../packages/sdk
+
   mcps/pstack-skills:
     dependencies:
       '@mcp-market/sdk':

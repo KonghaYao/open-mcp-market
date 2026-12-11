@@ -54,6 +54,12 @@ export interface GitHubSkillUpstreamOptions extends PstackSource {
   apiBase?: string;
   archiveBase?: string;
   maxArchiveBytes?: number;
+  /**
+   * Restrict the snapshot to these top-level skill directories. Names that do
+   * not exist upstream fail the refresh instead of silently yielding a smaller
+   * manifest. Not part of `manifest.source`.
+   */
+  include?: readonly string[];
 }
 
 function encodePath(path: string): string {
@@ -132,7 +138,7 @@ async function collectFiles(dir: string, prefix = ""): Promise<string[]> {
  */
 export async function buildSnapshotFromArchive(
   archive: Uint8Array,
-  source: PstackSource & { commit: string },
+  source: PstackSource & { commit: string; include?: readonly string[] },
 ): Promise<BuiltSnapshot> {
   const workDir = await mkdtemp(join(tmpdir(), "pstack-server-"));
   try {
@@ -171,12 +177,28 @@ export async function buildSnapshotFromArchive(
       throw new Error(`Downloaded archive does not contain ${source.path}`);
     }
 
-    const skillNames = (await readdir(skillsRoot, { withFileTypes: true }))
+    const discovered = (await readdir(skillsRoot, { withFileTypes: true }))
       .filter((entry) => entry.isDirectory() && !entry.name.startsWith("."))
       .map((entry) => entry.name)
       .sort((a, b) => a.localeCompare(b));
-    if (skillNames.length === 0) {
+    if (discovered.length === 0) {
       throw new Error(`No skills found in ${source.path}`);
+    }
+
+    let skillNames = discovered;
+    if (source.include !== undefined) {
+      const available = new Set(discovered);
+      const missing = source.include.filter((name) => !available.has(name));
+      if (missing.length > 0) {
+        throw new Error(
+          `Included skills not found in ${source.path}: ${missing.join(", ")}`,
+        );
+      }
+      const included = new Set(source.include);
+      skillNames = discovered.filter((name) => included.has(name));
+      if (skillNames.length === 0) {
+        throw new Error(`No skills selected from ${source.path}`);
+      }
     }
 
     const blobs = new Map<string, Uint8Array>();
@@ -242,12 +264,19 @@ export async function buildSnapshotFromArchive(
   }
 }
 
-function validateSource(source: PstackSource): void {
+function validateSource(
+  source: PstackSource & { include?: readonly string[] },
+): void {
   if (!/^[^/]+\/[^/]+$/.test(source.repo)) {
     throw new Error(`invalid GitHub repository: ${source.repo}`);
   }
   if (source.path.startsWith("/") || source.path.split("/").includes("..")) {
     throw new Error(`invalid skills path: ${source.path}`);
+  }
+  for (const name of source.include ?? []) {
+    if (typeof name !== "string" || name.trim() === "" || name.includes("/")) {
+      throw new Error(`invalid include skill name: ${JSON.stringify(name)}`);
+    }
   }
 }
 

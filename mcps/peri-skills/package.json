@@ -1,0 +1,15 @@
+{
+  "name": "@mcp-market/peri-skills",
+  "version": "0.0.0",
+  "private": true,
+  "license": "Apache-2.0",
+  "type": "module",
+  "mcpMarket": {
+    "links": {
+      "source": "https://github.com/KonghaYao/peri"
+    }
+  },
+  "dependencies": {
+    "@mcp-market/sdk": "workspace:*"
+  }
+}

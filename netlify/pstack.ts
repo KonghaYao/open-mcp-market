@@ -51,6 +51,8 @@ export interface SkillRuntimeOptions {
   lockTtlMs: number;
   refreshSecret?: string;
   token?: string;
+  /** Restrict the upstream snapshot to these top-level skill directories. */
+  include?: readonly string[];
 }
 
 export interface SkillRuntime {
@@ -98,6 +100,7 @@ export function createSkillRuntime(
           ref: options.ref,
           path: options.path,
           license: options.license,
+          ...(options.include ? { include: options.include } : {}),
           ...(options.token ? { token: options.token } : {}),
         }),
         ref: options.ref,
@@ -225,12 +228,43 @@ export const blenderRuntime = createSkillRuntime({
   ...(GITHUB_TOKEN ? { token: GITHUB_TOKEN } : {}),
 });
 
+function parseSkillList(
+  raw: string | undefined,
+  fallback: readonly string[],
+): readonly string[] {
+  if (raw === undefined) return fallback;
+  const names = raw
+    .split(",")
+    .map((name) => name.trim())
+    .filter((name) => name !== "");
+  return names.length > 0 ? names : fallback;
+}
+
+export const periRuntime = createSkillRuntime({
+  label: "peri",
+  routeBase: "/-/peri",
+  repo: process.env.PERI_REPO ?? "KonghaYao/peri",
+  ref: process.env.PERI_REF ?? "main",
+  path: process.env.PERI_PATH ?? ".claude/skills",
+  license: process.env.PERI_LICENSE ?? "Apache-2.0",
+  cacheBase: process.env.PERI_CACHE_BASE ?? "peri:v1",
+  include: parseSkillList(process.env.PERI_SKILLS, ["langfuse"]),
+  warmupBudgetMs: Number(process.env.PERI_NETLIFY_WARMUP_MS ?? "8000"),
+  lockTtlMs: Number(process.env.PERI_LOCK_TTL_MS ?? "30000"),
+  ...(process.env.PERI_REFRESH_SECRET
+    ? { refreshSecret: process.env.PERI_REFRESH_SECRET }
+    : {}),
+  ...(GITHUB_TOKEN ? { token: GITHUB_TOKEN } : {}),
+});
+
 export const handlePstack = pstackRuntime.handle;
 export const handleOpenspec = openspecRuntime.handle;
 export const handleBlender = blenderRuntime.handle;
+export const handlePeri = periRuntime.handle;
 export const refreshPstack = (): Promise<RefreshResult> =>
   pstackRuntime.refresh();
 export const refreshOpenspec = (): Promise<RefreshResult> =>
   openspecRuntime.refresh();
 export const refreshBlender = (): Promise<RefreshResult> =>
   blenderRuntime.refresh();
+export const refreshPeri = (): Promise<RefreshResult> => periRuntime.refresh();
